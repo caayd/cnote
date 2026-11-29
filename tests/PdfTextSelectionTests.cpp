@@ -4,6 +4,9 @@
 // the copied text is readable - the restored reference behavior
 // (Selection.cpp:1360-1452, Clipboard.cpp:73-113).
 
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -14,6 +17,7 @@
 #include <QCoreApplication>
 #include <QImage>
 #include <QMouseEvent>
+#include <QRegion>
 
 #include "qt/QtDocumentController.h"
 #include "shell/AppManager.h"
@@ -31,6 +35,25 @@ void Check(bool condition, const std::string& what) {
         ++g_failures;
         std::printf("FAIL: %s\n", what.c_str());
     }
+}
+
+// Wraps numbered objects into a minimal PDF (one cross-reference table).
+std::vector<std::uint8_t> AssemblePdf(const std::vector<std::string>& objects) {
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<std::size_t> offsets(1, 0);
+    for (std::size_t index = 0; index < objects.size(); ++index) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(index + 1U) + " 0 obj\n" + objects[index] + "\nendobj\n";
+    }
+    const std::size_t xrefOffset = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1U) + "\n0000000000 65535 f \n";
+    for (std::size_t index = 1; index < offsets.size(); ++index) {
+        std::string offset = std::to_string(offsets[index]);
+        pdf += std::string(10U - offset.size(), '0') + offset + " 00000 n \n";
+    }
+    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1U) + " /Root 1 0 R >>\nstartxref\n";
+    pdf += std::to_string(xrefOffset) + "\n%%EOF\n";
+    return std::vector<std::uint8_t>(pdf.begin(), pdf.end());
 }
 
 // A generated PDF with two text lines on every page, same shape as the
@@ -52,22 +75,31 @@ std::vector<std::uint8_t> BuildTextPdf(int pageCount = 1) {
             + std::to_string(5 + (index * 2)) + " 0 R /Resources << /Font << /F1 3 0 R >> >> >>");
         objects.push_back("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream");
     }
+    return AssemblePdf(objects);
+}
 
-    std::string pdf = "%PDF-1.4\n";
-    std::vector<std::size_t> offsets(1, 0);
-    for (std::size_t index = 0; index < objects.size(); ++index) {
-        offsets.push_back(pdf.size());
-        pdf += std::to_string(index + 1U) + " 0 obj\n" + objects[index] + "\nendobj\n";
+// One page with `lineCount` lines of `columns` characters each: the dense
+// fixture for the per-move scan/damage measurements.
+std::vector<std::uint8_t> BuildDenseTextPdf(int lineCount, int columns) {
+    const std::string pattern = "The quick brown fox jumps over the lazy dog 0123456789 ";
+    std::string line;
+    while (static_cast<int>(line.size()) < columns) {
+        line += pattern;
     }
-    const std::size_t xrefOffset = pdf.size();
-    pdf += "xref\n0 " + std::to_string(objects.size() + 1U) + "\n0000000000 65535 f \n";
-    for (std::size_t index = 1; index < offsets.size(); ++index) {
-        std::string offset = std::to_string(offsets[index]);
-        pdf += std::string(10U - offset.size(), '0') + offset + " 00000 n \n";
+    line.resize(static_cast<std::size_t>(columns));
+    std::string content;
+    for (int index = 0; index < lineCount; ++index) {
+        const int y = 770 - (index * (740 / std::max(1, lineCount)));
+        content += "BT /F1 5 Tf 20 " + std::to_string(y) + " Td (" + line + ") Tj ET\n";
     }
-    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1U) + " /Root 1 0 R >>\nstartxref\n";
-    pdf += std::to_string(xrefOffset) + "\n%%EOF\n";
-    return std::vector<std::uint8_t>(pdf.begin(), pdf.end());
+    std::vector<std::string> objects;
+    objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    objects.push_back("<< /Type /Pages /Kids [4 0 R] /Count 1 >>");
+    objects.push_back("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R"
+        " /Resources << /Font << /F1 3 0 R >> >> >>");
+    objects.push_back("<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream");
+    return AssemblePdf(objects);
 }
 
 void SendMouse(
@@ -266,6 +298,209 @@ int main(int argc, char** argv) {
         Check(controller.SelectedPdfText() == QStringLiteral("x\ny"),
               "the geometric line-break fallback still applies without markers");
         controller.ClearSelection();
+    }
+
+    // --- PERF-021: cached probes, resolved endpoints, narrowed live damage -
+    {
+        const std::filesystem::path densePath =
+            std::filesystem::temp_directory_path() / "cnote-pdf-text-dense.pdf";
+        {
+            const std::vector<std::uint8_t> bytes = BuildDenseTextPdf(60, 120);
+            FILE* file = std::fopen(densePath.string().c_str(), "wb");
+            Check(file != nullptr, "the dense text fixture is writable");
+            if (file != nullptr) {
+                std::fwrite(bytes.data(), 1U, bytes.size(), file);
+                std::fclose(file);
+            }
+        }
+        cnote::qt::QtDocumentController denseController(manager);
+        std::string denseError;
+        Check(denseController.OpenFile(densePath, &denseError), "the dense PDF opens");
+        const std::vector<cnote::PdfTextCharBox>* denseBoxes =
+            denseController.PdfTextCharBoxesFor(0);
+        Check(denseBoxes != nullptr && denseBoxes->size() > 2000U,
+            "the dense fixture extracts thousands of character boxes");
+        if (denseBoxes != nullptr && denseBoxes->size() > 2000U) {
+            ui::CanvasWidget dragCanvas(denseController);
+            dragCanvas.SetPdfBackgroundProvider(denseController.PdfBackground());
+            dragCanvas.resize(1200, 900);
+            dragCanvas.show();
+            QCoreApplication::processEvents();
+            dragCanvas.SetTool(ui::Tool::Select);
+            dragCanvas.SetZoom(1.0f);
+            QCoreApplication::processEvents();
+            dragCanvas.CenterOnPage(0);
+            dragCanvas.repaint();
+            const ui::CanvasPageView denseView = dragCanvas.CalculatePageView(0);
+            Check(denseView.valid, "the dense page view is valid");
+            const cnote::Document& denseDocument = denseController.DocumentRef();
+            const auto boxCenter = [&](std::size_t index) {
+                const cnote::PdfTextCharBox& box = (*denseBoxes)[index];
+                return QPointF(
+                    denseView.rect.left() + ((box.left + box.right) * 0.5f * denseView.scale),
+                    denseView.rect.top() + ((box.top + box.bottom) * 0.5f * denseView.scale));
+            };
+            const auto boxArea = [&](std::size_t index) {
+                const cnote::PdfTextCharBox& box = (*denseBoxes)[index];
+                const qreal width = ((box.right - box.left) * denseView.scale) + 3.5;
+                const qreal height = ((box.bottom - box.top) * denseView.scale) + 3.5;
+                return width * height;
+            };
+            // The page's bottom margin is guaranteed blank.
+            const QPointF blank(
+                denseView.rect.left() + (450.0 * denseView.scale),
+                denseView.rect.top() + ((denseDocument.PageAt(0).height - 5.0f) * denseView.scale));
+
+            // A completed probe, hit or miss, is reused at the same position.
+            const std::uint64_t probeScans = dragCanvas.PdfTextProbeScanCount();
+            Check(!dragCanvas.PageWithPdfTextAt(blank).has_value(), "the margin is a probe miss");
+            Check(!dragCanvas.PageWithPdfTextAt(blank).has_value(), "a repeated miss reuses the probe");
+            Check(dragCanvas.PdfTextProbeScanCount() == probeScans + 1U,
+                "a repeated miss scans the character boxes once");
+            const std::uint64_t hitScans = dragCanvas.PdfTextProbeScanCount();
+            Check(dragCanvas.PageWithPdfTextAt(boxCenter(0)).has_value(), "a glyph centre is a probe hit");
+            Check(dragCanvas.PageWithPdfTextAt(boxCenter(0)).has_value(), "a repeated hit reuses the probe");
+            Check(dragCanvas.PdfTextProbeScanCount() == hitScans + 1U,
+                "a repeated hit scans the character boxes once");
+
+            // Drag from glyph 1, landing inside the next glyph each move.
+            constexpr int kMoves = 12;
+            constexpr std::size_t kFirst = 1U;
+            const std::uint64_t pressProbes = dragCanvas.PdfTextProbeScanCount();
+            const std::uint64_t pressNearest = dragCanvas.PdfTextNearestScanCount();
+            SendMouse(dragCanvas, QEvent::MouseButtonPress, boxCenter(kFirst), Qt::LeftButton, Qt::LeftButton);
+            Check(dragCanvas.PdfTextProbeScanCount() == pressProbes + 1U,
+                "the press probes the anchor once");
+            Check(dragCanvas.PdfTextNearestScanCount() == pressNearest + 1U,
+                "the anchor is resolved once at press (the current point reuses it)");
+            // Flush the press's own full update before measuring samples.
+            QCoreApplication::processEvents();
+            const std::uint64_t moveProbes = dragCanvas.PdfTextProbeScanCount();
+            const std::uint64_t moveNearest = dragCanvas.PdfTextNearestScanCount();
+            qreal maxGlyphArea = boxArea(kFirst);
+            std::uint64_t maxDamage = 0;
+            std::uint64_t maxPaintArea = 0;
+            const auto started = std::chrono::steady_clock::now();
+            for (int move = 1; move <= kMoves; ++move) {
+                const std::size_t index = kFirst + static_cast<std::size_t>(move);
+                maxGlyphArea = std::max(maxGlyphArea, boxArea(index));
+                SendMouse(dragCanvas, QEvent::MouseMove, boxCenter(index), Qt::NoButton, Qt::LeftButton);
+                maxDamage = std::max(maxDamage, dragCanvas.LastTransientRepaintArea());
+                // processEvents delivers the queued update() region, unlike
+                // repaint() which forces a full-widget paint.
+                QCoreApplication::processEvents();
+                std::uint64_t paintArea = 0;
+                for (const QRect& part : dragCanvas.LastPaintRegion()) {
+                    paintArea += static_cast<std::uint64_t>(part.width())
+                        * static_cast<std::uint64_t>(part.height());
+                }
+                maxPaintArea = std::max(maxPaintArea, paintArea);
+            }
+            const double elapsedMicros = std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - started).count();
+            Check(dragCanvas.PdfTextProbeScanCount() == moveProbes,
+                "moves do not re-probe the anchor");
+            Check(dragCanvas.PdfTextNearestScanCount() == moveNearest + static_cast<std::uint64_t>(kMoves),
+                "one endpoint resolution per move, and paint resolves none");
+
+            const std::uint64_t pageArea = static_cast<std::uint64_t>(
+                denseView.rect.width() * denseView.rect.height());
+            std::printf("DENSE-DRAG boxes=%zu moves=%d us_per_move=%.1f max_damage=%llu"
+                        " max_paint=%llu page_area=%llu\n",
+                denseBoxes->size(), kMoves, elapsedMicros / kMoves,
+                static_cast<unsigned long long>(maxDamage),
+                static_cast<unsigned long long>(maxPaintArea),
+                static_cast<unsigned long long>(pageArea));
+            Check(maxDamage > 0U, "a glyph change queues damage");
+            Check(maxDamage <= static_cast<std::uint64_t>((6.0 * maxGlyphArea) + 64.0),
+                "per-move damage is bounded by the changed glyphs");
+            Check(maxDamage < pageArea / 4U, "per-move damage is far below a page repaint");
+            Check(maxPaintArea < pageArea / 4U, "the actual paint region is far below a page repaint");
+
+            // The narrowed paint must cover every pixel a full repaint changes.
+            dragCanvas.update();
+            dragCanvas.repaint();
+            const QImage beforeImage = dragCanvas.grab().toImage();
+            const std::size_t parityIndex = kFirst + static_cast<std::size_t>(kMoves) + 1U;
+            SendMouse(dragCanvas, QEvent::MouseMove, boxCenter(parityIndex), Qt::NoButton, Qt::LeftButton);
+            QCoreApplication::processEvents();
+            const QRegion narrowPaint = dragCanvas.LastPaintRegion();
+            const std::uint64_t parityNearest = dragCanvas.PdfTextNearestScanCount();
+            dragCanvas.update();
+            dragCanvas.repaint();
+            const QImage fullImage = dragCanvas.grab().toImage();
+            Check(beforeImage.size() == fullImage.size(), "the parity images share a size");
+            QRegion changed;
+            if (beforeImage.size() == fullImage.size()) {
+                for (int y = 0; y < beforeImage.height(); ++y) {
+                    int run = -1;
+                    for (int x = 0; x < beforeImage.width(); ++x) {
+                        if (beforeImage.pixel(x, y) != fullImage.pixel(x, y)) {
+                            if (run < 0) {
+                                run = x;
+                            }
+                        } else if (run >= 0) {
+                            changed += QRect(run, y, x - run, 1);
+                            run = -1;
+                        }
+                    }
+                    if (run >= 0) {
+                        changed += QRect(run, y, beforeImage.width() - run, 1);
+                    }
+                }
+            }
+            const qreal dpr = dragCanvas.devicePixelRatioF();
+            QRegion narrowPaintDevice;
+            for (const QRect& part : narrowPaint) {
+                narrowPaintDevice += QRectF(part.x() * dpr, part.y() * dpr,
+                    part.width() * dpr, part.height() * dpr).toAlignedRect();
+            }
+            Check(!changed.isEmpty(), "the parity move changed pixels");
+            Check(changed.subtracted(narrowPaintDevice).isEmpty(),
+                "the narrowed paint region covers every changed pixel");
+
+            // Releasing reuses both resolved endpoints and commits the range.
+            SendMouse(dragCanvas, QEvent::MouseButtonRelease, boxCenter(parityIndex),
+                Qt::LeftButton, Qt::NoButton);
+            Check(dragCanvas.PdfTextNearestScanCount() == parityNearest,
+                "commit reuses the resolved endpoints instead of rescanning");
+            QCoreApplication::processEvents();
+            const ui::PageSelection& denseSelection = denseController.SelectionFor(0);
+            const std::size_t expectedCount = parityIndex - kFirst + 1U;
+            Check(denseSelection.pdfText.size() == expectedCount,
+                "the commit selects exactly the dragged box range");
+            bool sameRange = denseSelection.pdfText.size() == expectedCount;
+            for (std::size_t offset = 0; sameRange && offset < expectedCount; ++offset) {
+                const cnote::PdfTextCharBox& expected = (*denseBoxes)[kFirst + offset];
+                const cnote::PdfTextCharBox& actual = denseSelection.pdfText[offset];
+                sameRange = actual.unicode == expected.unicode
+                    && actual.left == expected.left && actual.top == expected.top
+                    && actual.right == expected.right && actual.bottom == expected.bottom;
+            }
+            Check(sameRange, "the committed boxes are the dragged characters, in order");
+
+            // A blank anchor's miss is cached too: the drag never re-probes it.
+            denseController.ClearSelection();
+            dragCanvas.repaint();
+            const QPointF blankDragStart = blank + QPointF(12.0, 0.0);
+            const std::uint64_t blankProbes = dragCanvas.PdfTextProbeScanCount();
+            SendMouse(dragCanvas, QEvent::MouseButtonPress, blankDragStart, Qt::LeftButton, Qt::LeftButton);
+            Check(dragCanvas.PdfTextProbeScanCount() == blankProbes + 1U,
+                "a blank anchor probes once");
+            for (int move = 1; move <= 3; ++move) {
+                SendMouse(dragCanvas, QEvent::MouseMove,
+                    blankDragStart + QPointF(10.0 * move, 0.0), Qt::NoButton, Qt::LeftButton);
+                dragCanvas.repaint();
+            }
+            Check(dragCanvas.PdfTextProbeScanCount() == blankProbes + 1U,
+                "the missed anchor is not re-probed on moves");
+            SendMouse(dragCanvas, QEvent::MouseButtonRelease, blankDragStart + QPointF(30.0, 0.0),
+                Qt::LeftButton, Qt::NoButton);
+            Check(denseController.SelectionFor(0).pdfText.empty(),
+                "the blank drag commits no pdf text");
+        }
+        std::error_code denseEc;
+        std::filesystem::remove(densePath, denseEc);
     }
 
     // --- one text-cache miss evicts one entry, not the whole cache ----------
