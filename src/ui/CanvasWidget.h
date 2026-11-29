@@ -256,6 +256,9 @@ public:
     // Diagnostics used by the gate harness/timings.
     // Page-surface re-renders (a signature change) and scale/DPR cache misses.
     [[nodiscard]] std::uint64_t SurfaceRenderCount() const { return surfaceRenders_; }
+    // Region re-renders written into cached rasters by an erase commit
+    // instead of re-rendering the page.
+    [[nodiscard]] std::uint64_t SurfacePatchCount() const { return surfacePatches_; }
     // How many times the erase/scratch bounds cache has measured a page; one
     // per page epoch, not per pointer sample (diag for the bounds work).
     [[nodiscard]] std::size_t ObjectBoundsRecomputeCount() const {
@@ -408,6 +411,11 @@ private:
         std::uint64_t tileSignature = 0;
         bool tiled = false;
         std::vector<Tile> tiles;
+        // Pixels of an earlier content epoch of this page (an edit replaced
+        // them in place).  Never reused as the page's raster; painted only
+        // underneath fresh rasters until those cover the viewport, so an edit
+        // never shows a hole while its replacement tiles are deferred.
+        bool stale = false;
     };
     struct PageSurfaces {
         // Newest first; bounded to kScalesPerPage entries.
@@ -529,27 +537,41 @@ private:
     // cullRect fast path then skips objects from cached bounds instead of
     // walking every stroke's points once per tile.
     [[nodiscard]] render::PageRenderParams RenderParamsForRegion(const CanvasPageView& view) const;
-    // Finds the cached entry for exactly this scale/DPR, if any.
+    // Finds the fresh (not stale) entry for exactly this scale/DPR, if any.
     [[nodiscard]] SurfaceEntry* FindSurfaceEntry(std::size_t pageIndex, float scale, float devicePixelRatio);
-    // Newest entry whose full-page raster exists: the zoom-session snapshot,
-    // and the backdrop under a tiled page's pending tiles.
-    [[nodiscard]] SurfaceEntry* NewestFullSurfaceEntry(std::size_t pageIndex);
-    // A page tiled at `view`'s scale keeps one full-page raster that fits
-    // render::kTiledBackdropBytes, so a zoom on it stretches a snapshot instead
-    // of rendering tiles every wheel tick and a pan never shows an empty tile.
-    // Reuses any full raster of the page; otherwise renders one inside
-    // `renderBudget` (setting `deferred` when it does not fit this paint).
-    // Returns true when it appended an entry (pointers into the page's
-    // entries are then invalid).
+    // The fresh full-page raster with the largest scale: the zoom-session
+    // snapshot, and the backdrop under a tiled page's pending tiles.
+    [[nodiscard]] SurfaceEntry* BestFullSurfaceEntry(std::size_t pageIndex);
+    // A page tiled at `view`'s scale keeps one full-page raster of at least
+    // render::kTiledBackdropBytes' resolution, so a zoom on it stretches a
+    // snapshot instead of rendering tiles every wheel tick and pending tiles
+    // always have something underneath.  Reuses a fresh full raster that is
+    // at least that sharp; otherwise renders one inside `renderBudget`
+    // (setting `deferred` when it does not fit this paint).  Returns true when
+    // it appended an entry (pointers into the page's entries are then invalid).
     bool EnsureTiledBackdrop(const CanvasPageView& view, const Page& page,
         std::size_t& renderBudget, bool& deferred);
-    // Drops the oldest entries past kScalesPerPage, sparing the newest full
+    // Drops the oldest entries past kScalesPerPage, sparing the best full
     // raster (the snapshot/backdrop).
     void CapPageEntries(std::size_t pageIndex, PageSurfaces& perPage);
-    // Zoom-session preview: stretches the newest tiled entry at another scale
-    // over the page, so a zoom from a tiled view keeps that view's detail on
-    // top of the coarser backdrop.
-    void PaintStaleTiles(QPainter& painter, const CanvasPageView& view);
+    // Paints every cached raster of the page other than `current`, stretched
+    // into view.rect: stale (earlier-epoch) layers first, then fresh ones, each
+    // coarse-to-sharp, so correct content wins over resolution.  The zoom
+    // preview and the underlay for tiles or rasters not rendered yet.  False
+    // when nothing was painted.
+    bool PaintUnderlay(QPainter& painter, const CanvasPageView& view, const SurfaceEntry* current);
+    // True when `entry` (a raster at view.scale) can paint every visible pixel
+    // of the page inside `clip` by itself.
+    [[nodiscard]] bool EntryCovers(
+        const SurfaceEntry& entry, const CanvasPageView& view, const Page& page, const QRect& clip) const;
+    // Re-stamps the page's rasters of `epochBefore` as stale underlay of
+    // `epochAfter`: an in-place edit whose new rasters render on demand.
+    void MarkPageStale(std::size_t pageIndex, std::uint64_t epochBefore, std::uint64_t epochAfter);
+    // Re-renders page-space `region` into every fresh raster of `epochBefore`
+    // (full surfaces and cached tiles) and re-stamps them to the page's
+    // current epoch: an edit confined to `region` keeps the rest of the cached
+    // pixels.  Rasters that cannot take the patch are left for MarkPageStale.
+    void PatchPageRasters(std::size_t pageIndex, std::uint64_t epochBefore, const QRectF& region);
     // True when the page's full raster fits the per-surface budget.
     [[nodiscard]] bool PageSurfaceFits(const CanvasPageView& view, const Page& page) const;
     // Prepares the gesture overlay for `pageIndex` (sorted selection index
@@ -1091,6 +1113,7 @@ private:
     float cachedDevicePixelRatio_ = 0.0f;
     std::size_t lastPaintPageCount_ = 0;
     std::uint64_t surfaceRenders_ = 0;
+    std::uint64_t surfacePatches_ = 0;
     std::uint64_t surfaceScaleMisses_ = 0;
     std::size_t peakSurfaceBytes_ = 0;
     std::size_t lastPaintSurfaceBytes_ = 0;
@@ -1128,10 +1151,14 @@ private:
     // beyond the stroke's own pixels).
     std::size_t knownPageCount_ = 0;
     std::vector<std::pair<float, float>> knownPageSizes_ {};
-    // The page whose stroke commit is in flight: EndStroke's SessionChanged is
-    // emitted before the raster composite re-stamps that page's surface, and
-    // the commit path reports the stroke's own pixels itself.
-    std::optional<std::size_t> committingPageIndex_ {};
+    // Page epochs at the last NotifyDocumentChanged.  A page whose epoch
+    // changed in place (not by an insert, remove or reorder) keeps its rasters
+    // as stale underlay until fresh ones cover it.
+    std::vector<std::uint64_t> knownPageEpochs_ {};
+    // Pages whose commit this view is applying itself (a stroke composite, an
+    // erase patch): the controller's SessionChanged arrives before the commit
+    // path re-stamps their rasters and reports their damage.
+    std::vector<std::size_t> committingPages_ {};
     // The live preview's page and pen width, so a commit that aborts the
     // pending stroke elsewhere can erase exactly the pixels it painted (the
     // incremental layer is not valid for very short strokes).
