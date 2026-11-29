@@ -325,7 +325,7 @@ void SettingsDialogQt::buildPalettePage() {
 
 // Connects a slider whose value is `field * scale` in the settings model.
 // While the pointer drags the handle every tick updates the live model and the
-// readout, but writes nothing; the file is written once on release (PERF-008).
+// readout, but writes nothing; the file is written once on release.
 // Keyboard/wheel steps and programmatic changes arrive with the handle up and
 // persist immediately.  A tick that maps back to the stored value does nothing,
 // so snapping and stored fractions cannot cause a no-op write.

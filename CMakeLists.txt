@@ -170,7 +170,7 @@ execute_process(
 set_tests_properties(render_qt_offscreen PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 
-# Page rotation (PERF-061): the blocked quarter-turn must stay byte-identical
+# Page rotation: the blocked quarter-turn must stay byte-identical
 # to the old per-pixel reference across odd sizes, padded strides and a 4x A4
 # raster.  Model-only, so it needs no Qt application or runtime staging.
 add_executable(cnote_page_rotation_tests tests/PageRotationTests.cpp)
@@ -213,7 +213,7 @@ set_tests_properties(pdf_background_qt PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 
 # File-open path: one read and one PDFium open per open, embedded container
-# buffers released before hydration (PERF-056).
+# buffers released before hydration.
 add_executable(cnote_load_path_tests
     tests/LoadPathTests.cpp
     src/qt/QtDocumentIo.cpp
@@ -1220,7 +1220,7 @@ if(WIN32)
     cnote_stage_test_runtime(cnote_canvas_geometry_tests)
 endif()
 
-# --- Live ink (PERF-024/PERF-025) --------------------------------------------
+# --- Live ink ----------------------------------------------------------------
 # Dotted live preview must use the incremental ink layer (bounded per-sample
 # work, dash phase carried across append batches), and the snap ghost's fade
 # must blit a retained raster instead of repainting the stroke every 16 ms.
@@ -1237,7 +1237,7 @@ if(WIN32)
     cnote_stage_test_runtime(cnote_live_ink_tests)
 endif()
 
-# --- Canvas damage (PERF-012) -----------------------------------------------
+# --- Canvas damage ----------------------------------------------------------
 # A local pen action must repaint only the stroke's own pixels: the test
 # asserts the actual QPaintEvent::region() stays inside the stroke bounds, and
 # that every pixel changed by press/append/replacement/commit/cancel lies
@@ -1298,7 +1298,7 @@ if(WIN32)
     cnote_stage_test_runtime(cnote_page_object_bounds_tests)
 endif()
 
-# --- Page surface content key and region cull bounds (PERF-031/072) ----------
+# --- Page surface content key and region cull bounds -------------------------
 # The surface key is the page epoch plus page-scoped transient generation and
 # the other raster inputs, so a warm hit hashes no text/LaTeX; every mutation
 # kind must invalidate it.  Region/tile renders cull from the same cached
@@ -1320,7 +1320,7 @@ if(WIN32)
     cnote_stage_test_runtime(cnote_page_surface_key_tests)
 endif()
 
-# --- Selection gesture geometry cache (PERF-018/019/020) ---------------------
+# --- Selection gesture geometry cache ----------------------------------------
 # Damage, handle hover and the overlay paint share one selection-outline
 # measurement; move/transform samples measure at most once and the source
 # text/LaTeX boxes are laid out once per gesture; lasso releases test only
@@ -1343,7 +1343,7 @@ if(WIN32)
 endif()
 
 # --- Stroke render-path cache -------------------------------------------------
-# PERF-023: every hit test, page render and PDF export stabilized and smoothed
+# Every hit test, page render and PDF export stabilized and smoothed
 # the same stroke.  The cache is content-addressed (raw points and pressures,
 # sampling, effective smoothing, pressure-channel request), so in-place gesture
 # edits, undo/redo, clipboard copies and other views cannot serve stale paths.

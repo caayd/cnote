@@ -1,14 +1,14 @@
 // Deterministic offscreen regression test for the selection-gesture geometry
-// work (PERF-018, PERF-019, PERF-020).
+// work.
 //
-// PERF-018: damage, handle hover and the overlay paint used to measure every
+// Damage, handle hover and the overlay paint used to measure every
 // selected stroke/text/LaTeX block independently — a move or transform sample
 // recomputed the outlines for the old frame, the new frame and the paint, and
 // every pointer move recomputed them again for the handle hit test.  The
 // canvas now shares one SelectionGeometryCache entry across all consumers.
-// PERF-019: UpdateTransform hoists the affine coefficients and sin/cos per
+// UpdateTransform hoists the affine coefficients and sin/cos per
 // sample and measures the captured text/LaTeX source boxes once per gesture.
-// PERF-020: a lasso sample appends one vertex instead of copying the path and
+// A lasso sample appends one vertex instead of copying the path and
 // scans only its incremental bounds; the release rejects objects whose cached
 // bounds miss the polygon before smoothing or segment tests.
 //

@@ -256,7 +256,7 @@ bool AppendVectorStroke(FPDF_PAGE pageHandle, const Page& page, const Stroke& st
             ToPdfY(page.height, smoothedPoints[1].y)) != 0;
     } else {
         // More than two points: the same midpoint-spline curve the page
-        // renderer draws (PERF-076).  Each quadratic converts exactly to a
+        // renderer draws.  Each quadratic converts exactly to a
         // cubic whose control points sit two thirds of the way from each end
         // towards the quadratic's control.
         constexpr float kTwoThirds = 2.0f / 3.0f;

@@ -1076,7 +1076,7 @@ void RecentDocumentsRoundTripAndRules() {
 }
 
 // Reopening the file already at the head of the recent list must reproduce the
-// same list: no settings write and no menu rebuild (PERF-064).
+// same list: no settings write and no menu rebuild.
 void RecentReopenSkipsWriteAndMenuRebuild() {
     const std::filesystem::path dir = MakeTempDir("recent-reopen");
     cnote::settings::SettingsStoreQt::OverrideSettingsPath(dir / "settings.ini");
@@ -1898,7 +1898,7 @@ void ObjectGesturesUndoRedoExactly() {
     });
 }
 
-// PERF-059: a session hands out object IDs from one high-water mark, so a
+// A session hands out object IDs from one high-water mark, so a
 // paste's ID work is O(objects) and no ID that a history action can still
 // restore is ever reused.
 void ObjectIdsStayUniqueAcrossHistoryViewsAndLoad() {
@@ -2526,7 +2526,7 @@ void StrokeFormatRoundTripsAndLegacyReads() {
         "a version-16 stroke reads its stored points with the identity sampling");
 }
 
-// Saved bytes are pinned against the pre-PERF-057 writer: the header layout,
+// Saved bytes are pinned against the previous writer: the header layout,
 // the payload order and the compressed/raw decision must not change.  The hash
 // was captured from the writer before the staging copies were removed, so a
 // regression in the rewritten save path shows up as a mismatch here.

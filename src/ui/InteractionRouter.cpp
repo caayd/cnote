@@ -677,7 +677,7 @@ void InteractionRouter::RefreshScratchOutPreview() {
 
 void InteractionRouter::SetScratchTargets(std::vector<ObjectRef> targets) {
     // Build membership sets so a refresh publishes only the changed marks:
-    // the canvas re-renders just those objects' regions (PERF-016).
+    // the canvas re-renders just those objects' regions.
     const std::unordered_set<ObjectRef, ObjectRefHash> previous(
         state_.stroke.scratchTargets.begin(), state_.stroke.scratchTargets.end());
     const std::unordered_set<ObjectRef, ObjectRefHash> next(targets.begin(), targets.end());

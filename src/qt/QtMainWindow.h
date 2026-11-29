@@ -91,7 +91,7 @@ public:
     [[nodiscard]] std::uint64_t ChromeGeometryPassCount() const { return chromeGeometryPasses_; }
     // Test instrumentation: settings writes and recent-menu rebuilds caused by
     // RecordRecentPath.  Reopening the file already at the head of the list
-    // performs neither (PERF-064).
+    // performs neither.
     [[nodiscard]] std::uint64_t RecentSettingsWriteCount() const { return recentSettingsWrites_; }
     [[nodiscard]] std::uint64_t RecentMenuRebuildCount() const { return recentMenuRebuilds_; }
 
@@ -192,7 +192,7 @@ private:
     void UpdateChrome();
     // Viewport-dependent chrome only: the zoom readout and the sidebar's page
     // indicator.  A pan/zoom tick must never rebuild the title, command
-    // actions, editor style or dialog models (PERF-038); UpdateChrome calls
+    // actions, editor style or dialog models; UpdateChrome calls
     // this so the full refresh still covers the viewport fields.
     void UpdateViewportChrome();
     // Chrome geometry: the toolbar band and the sidebar host rect (both widgets
@@ -295,11 +295,11 @@ private:
     settings::Settings settings_ {};
     // The settings_ last handed to ApplySettingsToShell/RefreshShortcutBindings.
     // A dialog edit is a delta against this: unrelated fields must not rebuild
-    // shortcut actions or reapply the shell (PERF-043).
+    // shortcut actions or reapply the shell.
     settings::Settings appliedSettings_ {};
     // A quick-size drag or text edit has changed the live brush size but not
     // yet the file.  The release writes once; a failed write restores this
-    // value (PERF-008).
+    // value.
     bool quickSizePending_ = false;
     settings::Tool quickSizePendingTool_ = settings::Tool::Draw;
     float quickSizeBaseline_ = 0.0f;
@@ -341,7 +341,7 @@ private:
     QAction* newViewAction_ = nullptr;
     std::function<CloseDecision()> closeDecision_;
     bool startSizeApplied_ = false;
-    // PERF-045: the bundled text fonts are registered once, in idle time after
+    // The bundled text fonts are registered once, in idle time after
     // the window's first frame, so the first text edit does not pay for it.
     bool textFontsWarmScheduled_ = false;
 

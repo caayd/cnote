@@ -783,7 +783,7 @@ int main(int argc, char** argv) {
             fullDpr.width(), fullDpr.height(), cnote::render::PageTileSize(dprParams), dprMismatches);
         Check(dprMismatches == 0, "tiles stay pixel-exact at a fractional device pixel ratio");
 
-        // Pending-erase fade tiles (PERF-016): the canvas blits the committed
+        // Pending-erase fade tiles: the canvas blits the committed
         // surface, then overlays one tile per marked object rendered with the
         // pending index lists.  Arbitrary RegionAlignment-aligned rects around
         // each object must composite to the exact full-page pending render.

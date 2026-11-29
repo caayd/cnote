@@ -1,4 +1,4 @@
-// Canvas damage regression test (PERF-012).
+// Canvas damage regression test.
 //
 // A local pen action must repaint only the pixels it changes: press (initial
 // dot), each appended segment, a line/oval replacement of the preview, a

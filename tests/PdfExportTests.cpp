@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- exported strokes follow the on-screen midpoint spline (PERF-076) ---
+    // --- exported strokes follow the on-screen midpoint spline --------------
     {
         // Sparse: five points with sharp turns, where a polyline export left
         // the ink far off the curve at 4x.

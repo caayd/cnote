@@ -1,5 +1,5 @@
 // Deterministic offscreen regression test for the erase/scratch-out object
-// bounds cache (PERF-006).
+// bounds cache.
 //
 // The eraser queries its targets once per pointer sample.  Before the cache
 // every sample measured every text/LaTeX block and smoothed every stroke on

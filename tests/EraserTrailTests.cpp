@@ -30,7 +30,7 @@ bool Near(float a, float b, float tolerance = 0.01f) {
 
 using cnote::ui::EraserTrail;
 
-// The pre-PERF-026 implementation, frozen as the exact-output oracle: samples
+// The previous implementation, frozen as the exact-output oracle: samples
 // in a vector trimmed with find_if + erase per Add, and bounds/outline rescans
 // per frame.  The head-index version must reproduce it bit for bit.
 class ReferenceTrail {
@@ -324,16 +324,16 @@ int main() {
         Check(outline.polygonEnds.empty(), "a decayed trail draws nothing");
     }
 
-    // Exact-output parity (PERF-026): trimming with a head index, the reused
+    // Exact-output parity: trimming with a head index, the reused
     // centerline and the null traversal must reproduce the old sample set,
     // radii, bounds and outline bit for bit at every frame.
     {
         const std::vector<RecordedSample> fast = RecordedDrag(600, 1);
         const std::vector<RecordedSample> pen = RecordedDrag(60, 8);
         const std::vector<RecordedSample> coarse = RecordedDrag(200, 3);
-        SameTrail(fast, 24.0f, "1 kHz drag matches the pre-PERF-026 trail exactly");
-        SameTrail(pen, 10.0f, "125 Hz drag matches the pre-PERF-026 trail exactly");
-        SameTrail(coarse, 6.0f, "3 ms drag with a 300 ms pause matches the pre-PERF-026 trail exactly");
+        SameTrail(fast, 24.0f, "1 kHz drag matches the previous trail exactly");
+        SameTrail(pen, 10.0f, "125 Hz drag matches the previous trail exactly");
+        SameTrail(coarse, 6.0f, "3 ms drag with a 300 ms pause matches the previous trail exactly");
     }
 
     // Two trails share the frame while the first decays, then the second one
@@ -361,7 +361,7 @@ int main() {
         for (std::int64_t now = 80; now <= 500; now += 8) {
             same = CompareFrame(reference, trail, referenceOutline, outline, now) && same;
         }
-        Check(same, "concurrent decaying and live trails match the pre-PERF-026 trail exactly");
+        Check(same, "concurrent decaying and live trails match the previous trail exactly");
     }
 
     // A backdated report (pen and touch timestamps can arrive out of order
@@ -452,7 +452,7 @@ int main() {
             "an out-of-order trail decays away like a sorted one");
     }
 
-    // Steady state (PERF-026): a long 1 kHz drag painted at 60 Hz must stop
+    // Steady state: a long 1 kHz drag painted at 60 Hz must stop
     // growing the sample history, the centerline scratch and the caller's
     // outline, so a frame allocates nothing.
     {
@@ -511,7 +511,7 @@ int main() {
             }
         }
         std::printf(
-            "ERASER-TRAIL PERF-026 frames=%zu vertices max=%zu perFrame %.2f us: bounds=%.2f append=%.2f growthFrames=%zu steadyGrowthFrames=%zu\n",
+            "ERASER-TRAIL frames=%zu vertices max=%zu perFrame %.2f us: bounds=%.2f append=%.2f growthFrames=%zu steadyGrowthFrames=%zu\n",
             frames, maxVertices, (boundsUs + appendUs) / static_cast<double>(frames),
             boundsUs / static_cast<double>(frames), appendUs / static_cast<double>(frames), growthFrames,
             steadyGrowthFrames);

@@ -229,7 +229,7 @@ void EmptySavedPalettesDoNotShiftProfiles() {
 
 // 2c. An unchanged defaults/recent-colours model must not rebuild the swatches:
 // every broad chrome refresh calls setDefaults, and destroying and recreating
-// the buttons there was the hidden dialog's cost (PERF-039).  The swatch widgets
+// the buttons there was the hidden dialog's cost.  The swatch widgets
 // still reflect the model right after the call, before any show.
 void UnchangedDefaultsKeepSwatches() {
     namespace s = cnote::settings;
@@ -423,9 +423,9 @@ void PageApplicationPolicy() {
     const bool again = cnote::ui::ApplyConfiguredSettingsToPage(page, 612.0f, 792.0f, 0xFF112233U, targetProfile, true);
     Check(!again, "re-applying identical settings reports no change");
     Check(!cnote::ui::PageSettingsWouldChange(page, 612.0f, 792.0f, 0xFF112233U, targetProfile, true),
-        "PERF-055: the predicate agrees with apply on an unchanged PDF-flattened page");
+        "the predicate agrees with apply on an unchanged PDF-flattened page");
 
-    // PERF-055: the raster check scans the stored image instead of building a
+    // The raster check scans the stored image instead of building a
     // replacement, and the predicate the controller uses for history must
     // agree with the apply.
     const std::uint32_t white = 0xFFFFFFFFU;
@@ -440,44 +440,44 @@ void PageApplicationPolicy() {
 
         cnote::ResetSolidRasterBuildCount();
         Check(!cnote::ui::PageSettingsWouldChange(solid, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: a solid page matching the settings needs no change");
+            "a solid page matching the settings needs no change");
         Check(!cnote::ui::ApplyConfiguredSettingsToPage(solid, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: applying matching settings reports no change");
-        Check(cnote::SolidRasterBuildCount() == 0U, "PERF-055: an unchanged page builds no solid raster");
-        Check(solid.raster.pixels.Identity() == solidIdentity, "PERF-055: an unchanged page keeps its raster");
-        std::printf("PERF-055 matching solid page: %zu bytes retained, 0 built\n", solidBytes);
+            "applying matching settings reports no change");
+        Check(cnote::SolidRasterBuildCount() == 0U, "an unchanged page builds no solid raster");
+        Check(solid.raster.pixels.Identity() == solidIdentity, "an unchanged page keeps its raster");
+        std::printf("matching solid page: %zu bytes retained, 0 built\n", solidBytes);
 
         std::vector<std::uint8_t> pixels = solid.raster.pixels.bytes();
         pixels[pixels.size() / 2U] ^= 0x01U;
         solid.raster.pixels = cnote::PixelBuffer(std::move(pixels));
         Check(!cnote::RasterImageMatchesSolidColor(solid.raster, 595.0f, 842.0f, 1.5f, white),
-            "PERF-055: one changed pixel is not a solid fill");
+            "one changed pixel is not a solid fill");
         Check(cnote::ui::PageSettingsWouldChange(solid, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: the predicate sees the changed raster");
+            "the predicate sees the changed raster");
         cnote::ResetSolidRasterBuildCount();
         Check(cnote::ui::ApplyConfiguredSettingsToPage(solid, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: a changed raster is replaced");
-        Check(cnote::SolidRasterBuildCount() == 1U, "PERF-055: a changed page builds one solid raster");
+            "a changed raster is replaced");
+        Check(cnote::SolidRasterBuildCount() == 1U, "a changed page builds one solid raster");
         Check(cnote::RasterImageMatchesSolidColor(solid.raster, 595.0f, 842.0f, 1.5f, white),
-            "PERF-055: the replacement is the solid fill");
+            "the replacement is the solid fill");
 
         cnote::Page wrongScale;
         wrongScale.width = 595.0f;
         wrongScale.height = 842.0f;
         wrongScale.raster = cnote::CreateSolidRaster(595.0f, 842.0f, 1.0f, white);
         Check(cnote::ui::PageSettingsWouldChange(wrongScale, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: a solid raster at another scale needs replacing");
+            "a solid raster at another scale needs replacing");
         cnote::ResetSolidRasterBuildCount();
         Check(cnote::ui::ApplyConfiguredSettingsToPage(wrongScale, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: the scale-mismatched page applies");
-        Check(cnote::SolidRasterBuildCount() == 1U, "PERF-055: the mismatched page builds one solid raster");
-        Check(wrongScale.raster.scale == 1.5f, "PERF-055: the replacement uses the page-apply raster scale");
+            "the scale-mismatched page applies");
+        Check(cnote::SolidRasterBuildCount() == 1U, "the mismatched page builds one solid raster");
+        Check(wrongScale.raster.scale == 1.5f, "the replacement uses the page-apply raster scale");
 
         cnote::Page noRaster;
         Check(!cnote::RasterImageMatchesSolidColor(noRaster.raster, 595.0f, 842.0f, 1.5f, white),
-            "PERF-055: no raster is not a solid fill");
+            "no raster is not a solid fill");
         Check(cnote::ui::PageSettingsWouldChange(noRaster, 595.0f, 842.0f, white, {}, false),
-            "PERF-055: a page without a raster changes");
+            "a page without a raster changes");
 
         // A palette-only change keeps the matching raster: the predicate and
         // apply both report it, but no replacement raster is built.
@@ -490,17 +490,17 @@ void PageApplicationPolicy() {
         paletteOnly.paletteProfile = oldProfile;
         paletteOnly.strokes.push_back(MakeStroke(0xFFAA0001U));
         Check(cnote::ui::PageSettingsWouldChange(paletteOnly, 595.0f, 842.0f, white, newProfile, true),
-            "PERF-055: a changed palette profile needs applying");
+            "a changed palette profile needs applying");
         Check(!cnote::ui::PageSettingsWouldChange(paletteOnly, 595.0f, 842.0f, white, newProfile, false),
-            "PERF-055: the remap flag off leaves the palette alone");
+            "the remap flag off leaves the palette alone");
         cnote::ResetSolidRasterBuildCount();
         Check(cnote::ui::ApplyConfiguredSettingsToPage(paletteOnly, 595.0f, 842.0f, white, newProfile, true),
-            "PERF-055: a palette-only change applies");
-        Check(cnote::SolidRasterBuildCount() == 0U, "PERF-055: a palette-only change builds no raster");
+            "a palette-only change applies");
+        Check(cnote::SolidRasterBuildCount() == 0U, "a palette-only change builds no raster");
         Check(paletteOnly.paletteProfile == newProfile && paletteOnly.strokes[0].style.color == 0xFFBB0001U,
-            "PERF-055: a palette-only change remaps the stored profile and strokes");
+            "a palette-only change remaps the stored profile and strokes");
         Check(!cnote::ui::PageSettingsWouldChange(paletteOnly, 595.0f, 842.0f, white, newProfile, true),
-            "PERF-055: the predicate agrees after the palette-only apply");
+            "the predicate agrees after the palette-only apply");
     }
 
     cnote::Page untouched;
@@ -575,7 +575,7 @@ bool PagesMatch(const cnote::Document& document, const std::vector<cnote::Page>&
     return true;
 }
 
-// 6. PERF-055: Apply to All Pages builds no replacement raster for an
+// 6. Apply to All Pages builds no replacement raster for an
 // unchanged page and records one ReplacePages action covering only the pages
 // that changed.  The 50-page fixture is the one the PR measures.
 void ApplyAllPagesRecordsOnlyChangedPages() {
@@ -609,12 +609,12 @@ void ApplyAllPagesRecordsOnlyChangedPages() {
         const double elapsedMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
-        Check(session->undoActions.size() == undoBefore, "PERF-055: an unchanged Apply to All records no history");
-        Check(cnote::SolidRasterBuildCount() == 0U, "PERF-055: an unchanged Apply to All builds no solid raster");
-        Check(RasterIdentities(session->document) == identities, "PERF-055: unchanged pages keep their rasters");
+        Check(session->undoActions.size() == undoBefore, "an unchanged Apply to All records no history");
+        Check(cnote::SolidRasterBuildCount() == 0U, "an unchanged Apply to All builds no solid raster");
+        Check(RasterIdentities(session->document) == identities, "unchanged pages keep their rasters");
         Check(session->revision == revisionBefore && !controller.Dirty(),
-            "PERF-055: an unchanged Apply to All commits nothing");
-        std::printf("PERF-055 unchanged 50-page Apply to All: %.3f ms, 0 raster bytes built\n", elapsedMs);
+            "an unchanged Apply to All commits nothing");
+        std::printf("unchanged 50-page Apply to All: %.3f ms, 0 raster bytes built\n", elapsedMs);
     }
 
     // 2. Mixed document: matching solid pages, solid pages of the old colour,
@@ -654,21 +654,21 @@ void ApplyAllPagesRecordsOnlyChangedPages() {
             expectedChanged.push_back(index);
         }
         Check(cnote::SolidRasterBuildCount() == expectedChanged.size(),
-            "PERF-055: a mixed Apply to All builds one raster per changed page only");
-        Check(session->revision == revisionBefore + 1U, "PERF-055: a mixed Apply to All is one commit");
+            "a mixed Apply to All builds one raster per changed page only");
+        Check(session->revision == revisionBefore + 1U, "a mixed Apply to All is one commit");
         Check(session->undoActions.size() == 1U
                 && session->undoActions.back().type == cnote::HistoryActionType::ReplacePages,
-            "PERF-055: a mixed Apply to All records one ReplacePages action");
+            "a mixed Apply to All records one ReplacePages action");
         const cnote::HistoryAction action = session->undoActions.back();
-        Check(action.pageIndices == expectedChanged, "PERF-055: the action names only the changed pages");
+        Check(action.pageIndices == expectedChanged, "the action names only the changed pages");
         Check(action.pages.size() == expectedChanged.size()
                 && action.replacementPages.size() == expectedChanged.size(),
-            "PERF-055: before and after snapshots cover only the changed pages");
+            "before and after snapshots cover only the changed pages");
         bool snapshotsMatch = action.pages.size() == expectedChanged.size();
         for (std::size_t index = 0; snapshotsMatch && index < expectedChanged.size(); ++index) {
             snapshotsMatch = cnote::PageEqual(action.pages[index], original[expectedChanged[index]]);
         }
-        Check(snapshotsMatch, "PERF-055: the before snapshots are the original changed pages");
+        Check(snapshotsMatch, "the before snapshots are the original changed pages");
 
         bool changedPagesCorrect = true;
         for (std::size_t index = 25; index < kPageCount; ++index) {
@@ -678,26 +678,26 @@ void ApplyAllPagesRecordsOnlyChangedPages() {
                 && page.sourcePdfPageIndex == -1
                 && cnote::RasterImageMatchesSolidColor(page.raster, 595.0f, 842.0f, 1.5f, white);
         }
-        Check(changedPagesCorrect, "PERF-055: every changed page is the flattened solid fill");
+        Check(changedPagesCorrect, "every changed page is the flattened solid fill");
         const std::vector<std::uint64_t> appliedIdentities = RasterIdentities(session->document);
         bool unchangedRastersKept = true;
         for (std::size_t index = 0; index < 25; ++index) {
             unchangedRastersKept = unchangedRastersKept && appliedIdentities[index] == identities[index];
         }
-        Check(unchangedRastersKept, "PERF-055: unchanged pages keep their raster buffers");
-        Check(controller.Dirty(), "PERF-055: a mixed Apply to All dirties the session");
-        std::printf("PERF-055 mixed 50-page Apply to All: %.3f ms, %zu bytes built (%zu pages)\n",
+        Check(unchangedRastersKept, "unchanged pages keep their raster buffers");
+        Check(controller.Dirty(), "a mixed Apply to All dirties the session");
+        std::printf("mixed 50-page Apply to All: %.3f ms, %zu bytes built (%zu pages)\n",
             elapsedMs, expectedChanged.size() * rasterBytes, expectedChanged.size());
 
         const std::vector<cnote::Page> applied = SnapshotPages(session->document);
         const std::uint64_t buildsAfterApply = cnote::SolidRasterBuildCount();
-        Check(controller.Undo(), "PERF-055: one undo reverts the whole mixed Apply to All");
-        Check(cnote::SolidRasterBuildCount() == buildsAfterApply, "PERF-055: undo builds no raster");
-        Check(PagesMatch(session->document, original), "PERF-055: undo restores every page exactly");
-        Check(RasterIdentities(session->document) == identities, "PERF-055: undo restores the shared rasters");
-        Check(controller.Redo(), "PERF-055: the mixed Apply to All redoes");
-        Check(cnote::SolidRasterBuildCount() == buildsAfterApply, "PERF-055: redo builds no raster");
-        Check(PagesMatch(session->document, applied), "PERF-055: redo restores every applied page exactly");
+        Check(controller.Undo(), "one undo reverts the whole mixed Apply to All");
+        Check(cnote::SolidRasterBuildCount() == buildsAfterApply, "undo builds no raster");
+        Check(PagesMatch(session->document, original), "undo restores every page exactly");
+        Check(RasterIdentities(session->document) == identities, "undo restores the shared rasters");
+        Check(controller.Redo(), "the mixed Apply to All redoes");
+        Check(cnote::SolidRasterBuildCount() == buildsAfterApply, "redo builds no raster");
+        Check(PagesMatch(session->document, applied), "redo restores every applied page exactly");
     }
 
     // 3. Every page changes: the same one-action/undo/redo shape, with one
@@ -722,7 +722,7 @@ void ApplyAllPagesRecordsOnlyChangedPages() {
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 
         Check(cnote::SolidRasterBuildCount() == kPageCount,
-            "PERF-055: an all-changed Apply to All builds exactly one raster per page");
+            "an all-changed Apply to All builds exactly one raster per page");
         std::vector<std::size_t> expectedChanged;
         for (std::size_t index = 0; index < kPageCount; ++index) {
             expectedChanged.push_back(index);
@@ -730,22 +730,22 @@ void ApplyAllPagesRecordsOnlyChangedPages() {
         Check(session->undoActions.size() == 1U
                 && session->undoActions.back().type == cnote::HistoryActionType::ReplacePages
                 && session->undoActions.back().pageIndices == expectedChanged,
-            "PERF-055: an all-changed Apply to All records all pages in one action");
+            "an all-changed Apply to All records all pages in one action");
         bool allChanged = true;
         for (std::size_t index = 0; index < kPageCount; ++index) {
             allChanged = allChanged
                 && cnote::RasterImageMatchesSolidColor(session->document.PageAt(index).raster, 595.0f, 842.0f, 1.5f, blue);
         }
-        Check(allChanged, "PERF-055: every page is the new solid fill");
-        std::printf("PERF-055 all-changed 50-page Apply to All: %.3f ms, %zu bytes built (%zu pages)\n",
+        Check(allChanged, "every page is the new solid fill");
+        std::printf("all-changed 50-page Apply to All: %.3f ms, %zu bytes built (%zu pages)\n",
             elapsedMs, kPageCount * rasterBytes, kPageCount);
 
         const std::vector<cnote::Page> applied = SnapshotPages(session->document);
-        Check(controller.Undo(), "PERF-055: the all-changed Apply to All undoes in one step");
-        Check(PagesMatch(session->document, original), "PERF-055: undo restores every all-changed page exactly");
-        Check(RasterIdentities(session->document) == identities, "PERF-055: undo restores every original raster");
-        Check(controller.Redo(), "PERF-055: the all-changed Apply to All redoes");
-        Check(PagesMatch(session->document, applied), "PERF-055: redo restores every applied page exactly");
+        Check(controller.Undo(), "the all-changed Apply to All undoes in one step");
+        Check(PagesMatch(session->document, original), "undo restores every all-changed page exactly");
+        Check(RasterIdentities(session->document) == identities, "undo restores every original raster");
+        Check(controller.Redo(), "the all-changed Apply to All redoes");
+        Check(PagesMatch(session->document, applied), "redo restores every applied page exactly");
     }
 }
 

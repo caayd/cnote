@@ -95,7 +95,7 @@ void PrecisionInputRouter::ApplyZoom(qreal cumulativeScale, const QPoint& global
     // pinch that returns to 1.0 (or repeats a frame) must still reach the sink
     // when it differs from what the canvas currently shows, otherwise the
     // canvas stays at the last intermediate scale.  Frames closer than
-    // kScaleEpsilon to the applied scale stay no-ops (PERF-014).
+    // kScaleEpsilon to the applied scale stay no-ops.
     if (std::abs(cumulativeScale - gestureScale_) > static_cast<qreal>(kScaleEpsilon)) {
         gestureScale_ = cumulativeScale;
         sink_.ZoomAtAnchor(cumulativeScale, globalAnchor);

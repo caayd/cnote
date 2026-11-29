@@ -1,4 +1,4 @@
-// Deterministic regression test for the stroke render-path cache (PERF-023).
+// Deterministic regression test for the stroke render-path cache.
 //
 // Every hit test, render and PDF export stabilizes and smooths the same stroke
 // from its raw points.  The cache is content-addressed: raw points and

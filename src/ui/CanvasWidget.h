@@ -289,7 +289,7 @@ public:
     // transient-state path (diagnostics for the dirty-rect work: full-widget
     // repaints report the window area).
     [[nodiscard]] std::uint64_t LastTransientRepaintArea() const { return lastTransientRepaintArea_; }
-    // PDF-text work diagnostics (PERF-021): full character-box scans performed
+    // PDF-text work diagnostics: full character-box scans performed
     // by the cursor probe, and nearest-box resolutions performed by drag
     // samples (the anchor once per drag, the moving endpoint once per move).
     [[nodiscard]] std::uint64_t PdfTextProbeScanCount() const { return pdfTextProbeScans_; }
@@ -301,7 +301,7 @@ public:
     // nominal display period behind that clock, for the cadence tests.
     [[nodiscard]] std::uint64_t SmoothScrollFrameCount() const { return smoothScrollFrameCount_; }
     [[nodiscard]] int SmoothScrollDisplayPeriodMs() const;
-    // Page-layout cache diagnostics (PERF-003): how many times the cached
+    // Page-layout cache diagnostics: how many times the cached
     // document-space placement was rebuilt, and how many layout entries view
     // lookups have touched (derived views + binary-search probes + rebuilt
     // pages).  After a warm layout, a pointer sample or a paint touches a
@@ -318,7 +318,7 @@ public:
     // Erase-preview diagnostics: the marked object count, the retained fade
     // patch (tile count and bytes), and how many tiles / device pixels the
     // patch has rendered (a diff-based update renders only the changed
-    // objects' regions, not the growing union; PERF-016/PERF-017).
+    // objects' regions, not the growing union).
     [[nodiscard]] std::size_t PendingEraseObjectCount() const;
     [[nodiscard]] std::size_t PendingEraseTileCount() const;
     [[nodiscard]] std::size_t PendingEraseTileBytes() const;
@@ -328,7 +328,7 @@ public:
     // submit for the pending stroke (the incremental batch plus the
     // provisional tail; the whole smoothed path when the layer does not
     // apply), and how many bytes the live layer has copied while growing and
-    // how many growths it performed (PERF-024/PERF-025 evidence).
+    // how many growths it performed (live-ink growth evidence).
     [[nodiscard]] std::uint64_t LastLiveStrokePaintPointCount() const {
         return lastLiveStrokePaintPoints_;
     }
@@ -340,7 +340,7 @@ public:
     [[nodiscard]] QSize LiveStrokeLayerPixelSize() const { return strokeLayer_.image.size(); }
     [[nodiscard]] std::uint64_t LiveStrokeLayerBlitBytes() const { return strokeLayerBlitBytes_; }
     // Ghost diagnostics: vector vs raster paints and the retained ghost raster
-    // bytes (a fade tick must not paint vector geometry; PERF-024).
+    // bytes (a fade tick must not paint vector geometry).
     [[nodiscard]] std::uint64_t SnapGhostVectorPaintCount() const { return snapGhostVectorPaints_; }
     [[nodiscard]] std::uint64_t SnapGhostRasterPaintCount() const { return snapGhostRasterPaints_; }
     [[nodiscard]] std::size_t SnapGhostRasterBytes() const {
@@ -348,7 +348,7 @@ public:
             ? static_cast<std::size_t>(snapGhost_->raster.image.sizeInBytes())
             : 0U;
     }
-    // Eraser-trail diagnostics (PERF-026): heap growths by the reused outline,
+    // Eraser-trail diagnostics: heap growths by the reused outline,
     // painter path and centerline scratch, so a steady trail frame adds no
     // buffers.
     [[nodiscard]] std::uint64_t EraserTrailOutlineGrowthCount() const { return eraserTrailOutlineGrowths_; }
@@ -724,7 +724,7 @@ private:
     [[nodiscard]] QRect OverlayDirtyRect() const;
     // Records a transient repaint region and queues it; InvalidateCanvas then
     // repaints the accumulated region instead of the whole widget.  The region
-    // form keeps widely separated marks sparse (PERF-017).
+    // form keeps widely separated marks sparse.
     void MarkTransientDirty(const QRect& logical);
     void MarkTransientDirty(const QRegion& logical);
 
@@ -741,7 +741,7 @@ private:
     // is derived from the monitor work area, not from the window/canvas width.
     [[nodiscard]] float ZoomReferenceCanvasWidth() const;
 
-    // Cached document-space page layout (PERF-003): each page's placement at
+    // Cached document-space page layout: each page's placement at
     // the current zoom and layout width, without pan.  A view adds the rounded
     // pan to its cached offsets, so a one-page lookup derives one view and a
     // paint derives only the pages in the visible index range; the old code
@@ -938,7 +938,7 @@ private:
     QElapsedTimer eraserTrailClock_ {};
     QTimer* eraserTrailTimer_ = nullptr;
     QRect eraserTrailRect_ {};
-    // The trail's outline and painter path, reused across frames (PERF-026):
+    // The trail's outline and painter path, reused across frames:
     // clear() keeps their capacity, so a steady frame allocates none.
     InkOutline eraserTrailOutline_ {};
     QPainterPath eraserTrailPath_ {};
@@ -970,7 +970,7 @@ private:
         Stroke stroke;
         std::optional<std::int64_t> releasedAt;
         // The stroke's dirty bounds, inflated by the pen extent, cached so a
-        // fade tick does not rescan every point (PERF-024).
+        // fade tick does not rescan every point.
         QRectF pageBounds {};
         bool boundsValid = false;
         // The fixed geometry rasterized once per view scale/DPR; a fade tick
@@ -1062,7 +1062,7 @@ private:
     // paint (live stroke growth, marquee drag, pending-erase marks);
     // InvalidateCanvas repaints it instead of the whole widget.  A QRegion
     // keeps disjoint marks sparse instead of collapsing them to one bounding
-    // rect (PERF-017).
+    // rect.
     QRegion transientDirty_ {};
     LiveStrokeLayer strokeLayer_ {};
     // The pending stroke's raw samples run through its StrokeSampling as they
@@ -1079,7 +1079,7 @@ private:
     std::size_t lastPaintSurfaceBytes_ = 0;
     std::size_t peakPaintSurfaceBytes_ = 0;
     std::uint64_t lastTransientRepaintArea_ = 0;
-    // Completed cursor PDF-text probe, including a miss (PERF-021): the page,
+    // Completed cursor PDF-text probe, including a miss: the page,
     // its epoch, the controller's box vector and the page-space point it
     // answered.  RefreshCursor asks twice per pointer sample and a press
     // repeats the hover, so repeated probes cost the comparison, not a scan.
@@ -1094,7 +1094,7 @@ private:
     mutable PdfTextProbeResult pdfTextProbe_;
     mutable std::uint64_t pdfTextProbeScans_ = 0;
     mutable std::uint64_t pdfTextNearestScans_ = 0;
-    // The last paint's actual region (PERF-021 damage evidence).
+    // The last paint's actual region (PDF text selection damage evidence).
     QRegion lastPaintRegion_ {};
     std::uint64_t latexPreviewParses_ = 0;
     std::uint64_t overlayPlacements_ = 0;
@@ -1102,12 +1102,12 @@ private:
     // Document identity of the transient caches above: AttachSession swaps the
     // ProjectSession's document under the same controller, so NotifyDocumentChanged
     // compares this pointer and releases pending/gesture rasters that describe
-    // the old session (PERF-036).
+    // the old session.
     const Document* sessionDocument_ = nullptr;
     // Page layout at the last NotifyDocumentChanged.  A count or page-size
     // change moves the pages under the viewport, so the whole widget repaints;
     // otherwise only pages whose cached surface epoch is stale are damaged
-    // (PERF-012: a stroke commit re-stamps its surface, so it adds no damage
+    // (a stroke commit re-stamps its surface, so it adds no damage
     // beyond the stroke's own pixels).
     std::size_t knownPageCount_ = 0;
     std::vector<std::pair<float, float>> knownPageSizes_ {};
@@ -1124,11 +1124,11 @@ private:
     // notification that remaps or clears the selection must erase those
     // pixels even when the changed page does not cover the handles.
     QRegion paintedSelectionDirty_ {};
-    // Erase-preview work counters (PERF-016): tiles and device-pixel area the
+    // Erase-preview work counters: tiles and device-pixel area the
     // fade patch has rendered, cumulative over the widget's life.
     std::uint64_t erasePatchRenders_ = 0;
     std::uint64_t erasePatchRenderArea_ = 0;
-    // Live-ink work counters (PERF-024/PERF-025): centerline points submitted
+    // Live-ink work counters: centerline points submitted
     // by the last pending-stroke paint, and the live layer's growth copies.
     std::uint64_t lastLiveStrokePaintPoints_ = 0;
     std::uint64_t strokeLayerCopyBytes_ = 0;

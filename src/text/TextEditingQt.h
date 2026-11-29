@@ -37,7 +37,7 @@ inline constexpr float kPointsPerPageUnit = 72.0f / 96.0f;
 // Registers the bundled text fonts ahead of the first text object.  The
 // registration parses both TTFs and updates the application font database; it
 // costs about 18 ms in a cold process, so the shell warms it after its first
-// frame (PERF-045) instead of paying that on the first edit.  Idempotent, and a
+// frame instead of paying that on the first edit.  Idempotent, and a
 // no-op while no QGuiApplication exists.
 void WarmTextFonts();
 

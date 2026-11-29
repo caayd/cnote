@@ -184,7 +184,7 @@ TextToggleState TogglesOf(const QTextCharFormat& format) {
 // format - has each toggle on, read in one fragment pass.  Asking only the
 // caret's format answered for the character before the caret, which for a
 // selection made leftwards lies outside it.  TextStyleFromEditor used to walk
-// the same fragments once per toggle (PERF-046).
+// the same fragments once per toggle.
 TextToggleState SelectionToggles(const QTextEdit& editor) {
     const QTextCursor cursor = editor.textCursor();
     if (!cursor.hasSelection()) {
@@ -630,7 +630,7 @@ void QtMainWindow::CreateChrome() {
     connect(toolbar_, &ui::ToolbarWidget::BrushSizeChanged, this, [this](settings::Tool tool, float size) {
         // A held drag sends every pointer sample.  Update the live model and
         // visuals immediately but write nothing; the popup's release (or the
-        // end of its text edit) sends BrushSizeCommitted once (PERF-008).
+        // end of its text edit) sends BrushSizeCommitted once.
         float& brushSize = tool == settings::Tool::Erase ? settings_.eraseBrushSize : settings_.drawBrushSize;
         if (brushSize == size) {
             return;
@@ -739,7 +739,7 @@ void QtMainWindow::CreateChrome() {
     });
     // A reveal frame that moves the band emits exactly one
     // ToolbarGeometryChanged; update the dependent chrome from that single
-    // notification (PERF-042).  RevealProgressChanged is not a geometry
+    // notification.  RevealProgressChanged is not a geometry
     // notification and must not run a second pass.
     connect(toolbar_, &ui::ToolbarWidget::ToolbarGeometryChanged, this, [this]() { UpdateChromeGeometry(); });
     connect(toolbar_, &ui::ToolbarWidget::PaletteOverlayToggled, this, [this](bool) { UpdateChrome(); });
@@ -1183,7 +1183,7 @@ void QtMainWindow::RecordRecentPath(const std::filesystem::path& path) {
     // The list is duplicate-free by construction: every record removes the
     // same-file entries.  A path already at the head therefore reproduces the
     // list exactly, so skip the alias scan, the settings write and the menu
-    // rebuild (PERF-064).
+    // rebuild.
     if (!recents.empty() && recents.front() == normalized) {
         return;
     }
@@ -1246,7 +1246,7 @@ void QtMainWindow::ToggleSettingsDialog() {
         connect(settingsDialog_, &ui::SettingsDialogQt::settingsChanged, this, [this]() {
             // One edit used to reapply everything; a slider drag then did it per
             // tick.  Compare against what the shell last consumed and touch only
-            // the matching state (PERF-043).  Both diffs are read before the
+            // the matching state.  Both diffs are read before the
             // first apply, because each apply updates appliedSettings_.
             const bool shortcutsChanged = settings_.shortcuts != appliedSettings_.shortcuts;
             if (!ShellSettingsEqual(settings_, appliedSettings_)) {
@@ -1743,7 +1743,7 @@ void QtMainWindow::AddLatexObject() {
 void QtMainWindow::closeEvent(QCloseEvent* event) {
     // A slider dragged with the pointer still down would otherwise lose its
     // live value on a window close: persist it before the close settles the
-    // document (PERF-008).
+    // document.
     if (settingsDialog_ != nullptr) {
         settingsDialog_->flushPendingDrag();
     }
@@ -1971,7 +1971,7 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
             && clientPosition.y() >= 0.0
             && clientPosition.y() < visibleBand;
         // Resolve the control once and share it between the hover state and the
-        // native hit code (PERF-040): the point, band and layout are identical.
+        // native hit code: the point, band and layout are identical.
         const ui::ToolbarControl control = hit.cursorInBand
             ? toolbar_->ControlAtHostPosition(clientPosition)
             : ui::ToolbarControl::None;
@@ -2272,7 +2272,7 @@ bool QtMainWindow::CanvasInteractionActive() const {
 }
 
 bool QtMainWindow::eventFilter(QObject* watched, QEvent* event) {
-    // PERF-045: after the window's first canvas frame, register the bundled
+    // After the window's first canvas frame, register the bundled
     // text fonts in idle time.  The registration parses both TTFs (~18 ms cold)
     // and the first text edit would otherwise stall on it.  A document that
     // already shows Shantell text registers during that first paint, so this
@@ -2419,7 +2419,7 @@ void QtMainWindow::UpdateChrome() {
     }
     // The viewport-dependent fields are refreshed through their own entry
     // point so a pan/zoom tick never reaches the title, actions, editor style
-    // or dialog models above (PERF-038).
+    // or dialog models above.
     UpdateViewportChrome();
     if (newPageDialog_ != nullptr) {
         newPageDialog_->setDefaults(controller_.NewPageDefaults(), recentPageColors_);
@@ -2457,7 +2457,7 @@ void QtMainWindow::UpdateViewportChrome() {
     // Everything a pan or zoom can change.  The zoom readout and the sidebar's
     // page indicator follow the visible page; title, command actions, editor
     // style and the New Page dialog model do not, so they stay on the full
-    // UpdateChrome path (PERF-038).  A field that is not proven viewport-only
+    // UpdateChrome path.  A field that is not proven viewport-only
     // belongs in UpdateChrome, never here.
     if (toolbar_ != nullptr) {
         toolbar_->SetZoomLabel(QStringLiteral("%1%").arg(canvas_ != nullptr ? qRound(canvas_->Zoom() * 100.0) : 100));

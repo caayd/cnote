@@ -305,7 +305,7 @@ void QuickSizeReplacesOpenOverlays() {
     Check(!harness.toolbar->AnyOverlayVisible(), "overlay replacement: the second Ctrl+W closes everything");
 }
 
-// PERF-042: a reveal frame moves the band and must run one chrome geometry
+// A reveal frame moves the band and must run one chrome geometry
 // pass, not a geometry pass plus a second one from the reveal-progress signal.
 // The window counter is compared with the progress notifications the same
 // animation emits (one per tick), so a duplicated dispatch doubles the passes.

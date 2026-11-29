@@ -397,7 +397,7 @@ void InertiaRouteIsCached() {
 // 8. A pinch that returns to its base scale applies that final frame, and
 //    frames that repeat the applied scale stay no-ops.  Comparing the zoom to
 //    1.0 instead of the applied scale swallowed the return frame, leaving the
-//    canvas at the last intermediate scale (PERF-014).
+//    canvas at the last intermediate scale.
 void PinchReturnsToBaseScale() {
     FakeSink sink;
     cnote::ui::PrecisionInputRouter router(sink);

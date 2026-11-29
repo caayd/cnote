@@ -320,7 +320,7 @@ void NewPageDialogQt::setDefaults(NewPageDefaults defaults, std::vector<std::uin
     }
     // Broad chrome refreshes call this with the same model: rebuilding the
     // recent swatches then throws away and recreates every button for nothing
-    // (PERF-039).  The swatch widgets stay valid right after the call, so a
+    //.  The swatch widgets stay valid right after the call, so a
     // hidden dialog keeps its refresh-on-setDefaults contract.
     if (defaults == defaults_ && recentColors == recentColors_) {
         return;
