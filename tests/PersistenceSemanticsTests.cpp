@@ -1315,6 +1315,21 @@ void RotatedPageKeepsObjectBoxes() {
     image.width = 160.0f;
     image.height = 40.0f;
     page.images.push_back(image);
+    // A stored background rides with the page too; undo must bring back the
+    // pre-turn bytes and redo the turned ones (ReplacePages keeps both).
+    cnote::RasterImage background {};
+    background.width = 40;
+    background.height = 30;
+    background.stride = background.width * 4;
+    background.scale = 1.0f;
+    std::vector<std::uint8_t> backgroundBytes(
+        static_cast<std::size_t>(background.stride) * static_cast<std::size_t>(background.height));
+    for (std::size_t index = 0; index < backgroundBytes.size(); ++index) {
+        backgroundBytes[index] = static_cast<std::uint8_t>(index * 37U);
+    }
+    background.pixels = cnote::PixelBuffer(std::move(backgroundBytes));
+    page.raster = background;
+    const cnote::Page beforeTurn = page;
     const float pageWidth = page.width;
     const float pageHeight = page.height;
 
@@ -1354,6 +1369,19 @@ void RotatedPageKeepsObjectBoxes() {
             && same(turnedImage.y + turnedImage.height * 0.5f, imageExpected.y),
         "the image's centre turns with the page");
     Check(turnedImage.rotationDegrees == 90.0f, "the image turns with the page");
+    const cnote::Page turned = turnedPage;
+
+    Check(controller.Session()->undoActions.size() == 1U
+            && controller.Session()->undoActions.back().type == cnote::HistoryActionType::ReplacePages
+            && controller.Session()->undoActions.back().pages.size() == 1U
+            && controller.Session()->undoActions.back().replacementPages.size() == 1U,
+        "a page turn is one whole-page history step");
+    Check(controller.Undo(), "the page turn undoes");
+    Check(cnote::PageEqual(controller.DocumentRef().PageAt(0), beforeTurn),
+        "undo restores the unturned page, including its stored raster bytes");
+    Check(controller.Redo(), "the page turn redoes");
+    Check(cnote::PageEqual(controller.DocumentRef().PageAt(0), turned),
+        "redo restores the turned page, including its stored raster bytes");
 }
 
 void RemoteCommitCancelsTransientState() {
