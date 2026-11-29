@@ -531,8 +531,25 @@ private:
     [[nodiscard]] render::PageRenderParams RenderParamsForRegion(const CanvasPageView& view) const;
     // Finds the cached entry for exactly this scale/DPR, if any.
     [[nodiscard]] SurfaceEntry* FindSurfaceEntry(std::size_t pageIndex, float scale, float devicePixelRatio);
-    // Newest entry whose full-page raster exists (the zoom-session snapshot).
+    // Newest entry whose full-page raster exists: the zoom-session snapshot,
+    // and the backdrop under a tiled page's pending tiles.
     [[nodiscard]] SurfaceEntry* NewestFullSurfaceEntry(std::size_t pageIndex);
+    // A page tiled at `view`'s scale keeps one full-page raster that fits
+    // render::kTiledBackdropBytes, so a zoom on it stretches a snapshot instead
+    // of rendering tiles every wheel tick and a pan never shows an empty tile.
+    // Reuses any full raster of the page; otherwise renders one inside
+    // `renderBudget` (setting `deferred` when it does not fit this paint).
+    // Returns true when it appended an entry (pointers into the page's
+    // entries are then invalid).
+    bool EnsureTiledBackdrop(const CanvasPageView& view, const Page& page,
+        std::size_t& renderBudget, bool& deferred);
+    // Drops the oldest entries past kScalesPerPage, sparing the newest full
+    // raster (the snapshot/backdrop).
+    void CapPageEntries(std::size_t pageIndex, PageSurfaces& perPage);
+    // Zoom-session preview: stretches the newest tiled entry at another scale
+    // over the page, so a zoom from a tiled view keeps that view's detail on
+    // top of the coarser backdrop.
+    void PaintStaleTiles(QPainter& painter, const CanvasPageView& view);
     // True when the page's full raster fits the per-surface budget.
     [[nodiscard]] bool PageSurfaceFits(const CanvasPageView& view, const Page& page) const;
     // Prepares the gesture overlay for `pageIndex` (sorted selection index
