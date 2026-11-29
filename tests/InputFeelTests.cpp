@@ -55,8 +55,10 @@
 #include <QImage>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QPaintEvent>
 #include <QPixmap>
 #include <QPointingDevice>
+#include <QTextEdit>
 #include <QScreen>
 #include <QWheelEvent>
 #include <QWidget>
@@ -343,6 +345,282 @@ void WheelNotchesAccumulateAndAnimate(ui::CanvasWidget& canvas) {
     CheckNear(zoom.zoomAfter, static_cast<double>(zoomBefore) * 1.1, 0.001, "ctrl+wheel zooms by the reference 1.1 factor");
     canvas.ResetView();
     Pump(60);
+}
+
+// --- presentation cadence ---------------------------------------------------
+
+// Counts the canvas paints a scroll produces.
+struct PaintProbe final : QObject {
+    int paints = 0;
+    bool eventFilter(QObject*, QEvent* event) override {
+        if (event->type() == QEvent::Paint) {
+            ++paints;
+        }
+        return false;
+    }
+};
+
+// Sleeps without running the event loop, so a cadence check presents exactly
+// the frames it counts.
+void WaitWithoutEvents(qint64 milliseconds) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < milliseconds) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// A 500 ms scroll presented at a display cadence must do at most one paint and
+// one viewport/chrome refresh per presented frame.  The frame rate the desktop
+// runs at is simulated by presenting frames at the target period and counting
+// everything the canvas does between presentations; the old 8 ms chase timer
+// produced two to three times this work on a 60 Hz display.  QtMainWindow
+// connects ViewportChanged straight to UpdateViewportChrome, so the viewport
+// notification count is the chrome refresh count.
+void SmoothScrollPresentsOneFrameOfWork(ui::CanvasWidget& canvas) {
+    std::printf("-- a notch chase paints and refreshes chrome once per presented frame\n");
+    canvas.ResetView();
+    Pump(60);
+    PaintProbe probe;
+    canvas.installEventFilter(&probe);
+    int viewportChanges = 0;
+    const QMetaObject::Connection connection = QObject::connect(
+        &canvas, &ui::CanvasWidget::ViewportChanged, &canvas, [&viewportChanges]() { ++viewportChanges; });
+
+    for (const int hz : {60, 144}) {
+        canvas.ResetView();
+        Pump(60);
+        probe.paints = 0;
+        viewportChanges = 0;
+        const double frameMs = 1000.0 / static_cast<double>(hz);
+        QElapsedTimer wall;
+        wall.start();
+        int frames = 0;
+        int notches = 0;
+        // Five notches 100 ms apart keep the chase in flight for the whole
+        // window; their 270 px target is where the scroll must settle.
+        constexpr int kNotches = 5;
+        InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0);
+        ++notches;
+        while (wall.elapsed() < 500) {
+            const qint64 now = wall.elapsed();
+            if (notches < kNotches && now >= notches * 100) {
+                InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0);
+                ++notches;
+            }
+            const qint64 due = static_cast<qint64>(std::llround(frames * frameMs));
+            if (now < due) {
+                WaitWithoutEvents(due - now);
+                continue;
+            }
+            const int paintsBefore = probe.paints;
+            const int notificationsBefore = viewportChanges;
+            // Present one frame the way the timer does: run the production
+            // frame step, then paint the full canvas the step queued.
+            Check(QMetaObject::invokeMethod(&canvas, "UpdateSmoothScrollFrame", Qt::DirectConnection),
+                "the frame step is invokable for cadence checks");
+            canvas.repaint();
+            ++frames;
+            Check(probe.paints == paintsBefore + 1, "one canvas paint per presented frame");
+            Check(viewportChanges == notificationsBefore + 1, "one viewport/chrome refresh per presented frame");
+        }
+        const int windowNotifications = viewportChanges;
+        const int windowPaints = probe.paints;
+        Check(windowNotifications == frames, "the timed window does no extra viewport/chrome refresh");
+        Check(windowPaints == frames, "the timed window does no extra paint");
+        // Let the queued display frames settle the chase and check the exact
+        // landing distance (the same 54 px per notch as before).
+        Pump(400);
+        CheckNear(ViewportPan(canvas).y(), static_cast<double>(kNotches) * 54.0, 0.001,
+            "the chase settles on the exact accumulated notch distance");
+        Check(viewportChanges == probe.paints,
+            "every viewport/chrome refresh came from one presented paint");
+        std::printf(
+            "CADENCE %d Hz: 500 ms window presentedFrames=%d viewportNotifications=%d chromeUpdates=%d paints=%d; "
+            "settleFrames=%d totalNotifications=%d totalPaints=%d settleY=%.3f\n",
+            hz, frames, windowNotifications, windowNotifications, windowPaints,
+            viewportChanges - windowNotifications, viewportChanges, probe.paints, ViewportPan(canvas).y());
+    }
+
+    QObject::disconnect(connection);
+    canvas.removeEventFilter(&probe);
+    canvas.ResetView();
+    Pump(60);
+}
+
+// The production cadence path: run the real event loop while five notches
+// keep the chase in flight for 500 ms.  The clock reports the compositor's
+// period on Windows and the screen's refresh interval elsewhere, so the
+// expectations follow the reported period; the old fixed 8 ms timer ignored
+// the display entirely.
+void SmoothScrollUsesDisplayCadence(ui::CanvasWidget& canvas) {
+    std::printf("-- the chase runs at display cadence, one paint and chrome refresh per frame\n");
+    canvas.ResetView();
+    Pump(60);
+    PaintProbe probe;
+    canvas.installEventFilter(&probe);
+    int viewportChanges = 0;
+    const QMetaObject::Connection connection = QObject::connect(
+        &canvas, &ui::CanvasWidget::ViewportChanged, &canvas, [&viewportChanges]() { ++viewportChanges; });
+
+    const int period = canvas.SmoothScrollDisplayPeriodMs();
+    const int expectedFrames = std::max(1, 500 / std::max(1, period));
+    const std::uint64_t framesBefore = canvas.SmoothScrollFrameCount();
+    InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0);
+    int notches = 1;
+    QElapsedTimer wall;
+    wall.start();
+    while (wall.elapsed() < 500) {
+        if (notches < 5 && wall.elapsed() >= notches * 100) {
+            InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0);
+            ++notches;
+        }
+        Pump(1);
+    }
+    const int windowPaints = probe.paints;
+    const int windowNotifications = viewportChanges;
+    const std::uint64_t windowFrames = canvas.SmoothScrollFrameCount() - framesBefore;
+    // A frame delivered just before the window boundary may paint just after
+    // it, so the two counters may straddle the window by one.
+    Check(std::abs(windowNotifications - windowPaints) <= 1,
+        "each chrome refresh comes from one presented paint");
+    Check(std::abs(static_cast<long long>(windowFrames) - static_cast<long long>(windowPaints)) <= 1,
+        "each presented display frame paints the canvas exactly once");
+    Check(windowPaints <= expectedFrames + 3, "500 ms of scroll paints at most one frame per display period");
+    Check(windowPaints >= std::max(8, expectedFrames / 4),
+        "the display clock keeps presenting frames while the chase is active");
+    Pump(400);
+    CheckNear(ViewportPan(canvas).y(), 270.0, 0.001, "the display-cadence chase lands on the exact notch distance");
+    Check(viewportChanges == probe.paints, "the settle frames add no chrome refresh without a paint");
+    std::printf(
+        "EVENT LOOP: displayPeriod=%d ms; 500 ms window frames=%llu paints=%d viewportNotifications=%d "
+        "chromeUpdates=%d; totalPaints=%d totalNotifications=%d settleY=%.3f\n",
+        period, static_cast<unsigned long long>(windowFrames), windowPaints, windowNotifications,
+        windowNotifications, probe.paints, viewportChanges, ViewportPan(canvas).y());
+
+    QObject::disconnect(connection);
+    canvas.removeEventFilter(&probe);
+    canvas.ResetView();
+    Pump(60);
+}
+
+// A notch whose accumulated target is past the document edge must stop the
+// chase at the clamp instead of notifying and painting forever.
+void SmoothScrollStopsWhenPinned(ui::CanvasWidget& canvas) {
+    std::printf("-- a chase past the document edge stops at the clamp\n");
+    canvas.ResetView();
+    Pump(60);
+    canvas.PanBy(QPointF(0.0, 100000.0));
+    Pump(100);
+    const QPointF pinned = ViewportPan(canvas);
+
+    PaintProbe probe;
+    canvas.installEventFilter(&probe);
+    int viewportChanges = 0;
+    const QMetaObject::Connection connection = QObject::connect(
+        &canvas, &ui::CanvasWidget::ViewportChanged, &canvas, [&viewportChanges]() { ++viewportChanges; });
+
+    static_cast<void>(InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0));
+    Pump(300);
+    const int notificationsAfterSettle = viewportChanges;
+    const int paintsAfterSettle = probe.paints;
+    Check(ViewportPan(canvas) == pinned, "a notch past the edge stays on the pinned pan");
+    Check(notificationsAfterSettle <= 1, "the pinned chase notifies at most once before stopping");
+    Pump(200);
+    Check(viewportChanges == notificationsAfterSettle, "the pinned chase stops notifying");
+    Check(probe.paints == paintsAfterSettle, "the pinned chase stops painting");
+    std::printf("PINNED CHASE: notifications=%d paints=%d pan=(%.2f,%.2f)\n",
+        viewportChanges, probe.paints, ViewportPan(canvas).x(), ViewportPan(canvas).y());
+
+    QObject::disconnect(connection);
+    canvas.removeEventFilter(&probe);
+    canvas.ResetView();
+    Pump(60);
+}
+
+// A canvas that records whether an overlay geometry change happens while its
+// own paintEvent runs.  Qt must not move or resize child widgets from a paint.
+struct PaintTrackingCanvas final : ui::CanvasWidget {
+    PaintTrackingCanvas(ui::CanvasController& controller, QWidget* parent = nullptr)
+        : CanvasWidget(controller, parent) {}
+
+    bool inPaint = false;
+    int paints = 0;
+
+    void paintEvent(QPaintEvent* event) override {
+        ++paints;
+        inPaint = true;
+        CanvasWidget::paintEvent(event);
+        inPaint = false;
+    }
+};
+
+struct OverlayGeometryProbe final : QObject {
+    explicit OverlayGeometryProbe(const PaintTrackingCanvas& canvas) : canvas(canvas) {}
+
+    const PaintTrackingCanvas& canvas;
+    int moves = 0;
+    int resizes = 0;
+    int duringPaint = 0;
+
+    bool eventFilter(QObject*, QEvent* event) override {
+        if (event->type() == QEvent::Move) {
+            ++moves;
+        } else if (event->type() == QEvent::Resize) {
+            ++resizes;
+        } else {
+            return false;
+        }
+        if (canvas.inPaint) {
+            ++duringPaint;
+        }
+        return false;
+    }
+};
+
+// Wheel-scrolling while an inline text editor is open is normal; the editor
+// follows the page every frame.  Those geometry updates must run from the
+// frame clock in the event loop, never from CanvasWidget::paintEvent.
+void SmoothScrollMovesEditorOutsidePaint(cnote::qt::QtDocumentController& controller) {
+    std::printf("-- a scroll with an inline editor moves it outside paintEvent\n");
+    PaintTrackingCanvas canvas(controller);
+    canvas.resize(1200, 900);
+    canvas.show();
+    QCoreApplication::processEvents();
+    canvas.ResetView();
+    Pump(60);
+
+    canvas.CreateTextAt(0, cnote::Vec2 { 60.0f, 80.0f }, 200.0f);
+    Pump(60);
+    QTextEdit* editor = canvas.TextEditor();
+    Check(editor != nullptr && editor->isVisible(), "the inline text editor is open");
+
+    int moves = 0;
+    int resizes = 0;
+    int duringPaint = 0;
+    int paints = 0;
+    if (editor != nullptr) {
+        OverlayGeometryProbe probe(canvas);
+        editor->installEventFilter(&probe);
+        static_cast<void>(InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0));
+        static_cast<void>(InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0));
+        Pump(400);
+        editor->removeEventFilter(&probe);
+        moves = probe.moves;
+        resizes = probe.resizes;
+        duringPaint = probe.duringPaint;
+        paints = canvas.paints;
+    }
+
+    Check(moves + resizes > 0, "the scroll repositions the open editor");
+    Check(paints > 0, "the scroll paints the canvas");
+    Check(duringPaint == 0, "no editor move or resize arrives while the canvas paints");
+    std::printf("EDITOR SCROLL: paints=%d editorMoves=%d editorResizes=%d duringPaint=%d\n",
+        paints, moves, resizes, duringPaint);
+
+    canvas.CancelActiveEdit();
+    canvas.hide();
+    QCoreApplication::processEvents();
 }
 
 void NoGestureIsAppliedTwice(ui::CanvasWidget& canvas) {
@@ -734,10 +1012,14 @@ int main(int argc, char** argv) {
 
     PrecisionScrollIsDirectAndOneToOne(canvas);
     WheelNotchesAccumulateAndAnimate(canvas);
+    SmoothScrollPresentsOneFrameOfWork(canvas);
+    SmoothScrollUsesDisplayCadence(canvas);
+    SmoothScrollStopsWhenPinned(canvas);
     NoGestureIsAppliedTwice(canvas);
     ConfiguredCursorIsShown(canvas);
     SelectionHandlesShowSystemCursors(canvas, controller);
     ViewportNoOpsAreSilent(canvas);
+    SmoothScrollMovesEditorOutsidePaint(controller);
 
     std::printf(
         "\nDESKTOP CHECKS (cannot be automated: no touchpad, and a widget grab cannot\n"

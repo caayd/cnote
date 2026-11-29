@@ -32,6 +32,15 @@
 #include <QTimer>
 #include <QWheelEvent>
 
+#if defined(Q_OS_WIN)
+#include <dwmapi.h>
+// windows.h (pulled in by dwmapi.h) defines the legacy `near` macro, which
+// would rename this file's `near` lambda and its uses.
+#ifdef near
+#undef near
+#endif
+#endif
+
 #include "latex/LatexEngine.h"
 #include "ui/SelectionMath.h"
 #include "text/TextEditingQt.h"
@@ -185,6 +194,14 @@ CanvasWidget::CanvasWidget(CanvasController& controller, QWidget* parent)
     shapeHoldTimer_->setSingleShot(true);
     shapeHoldTimer_->setInterval(kShapeHoldMs);
     connect(shapeHoldTimer_, &QTimer::timeout, this, [this]() { SnapHeldStroke(); });
+
+    // Wheel-notch chase frame clock.  The timer only schedules a paint at the
+    // display interval; the paint itself advances the chase, so a frame that
+    // coalesces with other damage still presents one frame of work.
+    scrollFrameTimer_ = new QTimer(this);
+    scrollFrameTimer_->setSingleShot(true);
+    scrollFrameTimer_->setTimerType(Qt::PreciseTimer);
+    connect(scrollFrameTimer_, &QTimer::timeout, this, &CanvasWidget::UpdateSmoothScrollFrame);
 
     snapGhostClock_.start();
     snapGhostTimer_ = new QTimer(this);
@@ -2495,6 +2512,19 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     PaintSelectionOverlay(painter);
     // Overlay placement follows geometry/source changes, not paint: a repaint
     // must not re-parse the live preview or reapply mask/geometry.
+    painter.end();
+    if (smoothScrollPaintPending_ && event->region() == QRegion(rect())) {
+        // The display-cadence frame queued by UpdateSmoothScrollFrame is now
+        // presented.  Only a full-widget paint counts: the queued update is a
+        // full repaint, so a local damage paint must not release the frame
+        // clock early.  Re-arm only after the paint, keeping at most one frame
+        // in flight.
+        smoothScrollPaintPending_ = false;
+        smoothScrollFramePending_ = false;
+        if (smoothScroll_.has_value()) {
+            RequestSmoothScrollFrame();
+        }
+    }
 }
 
 void CanvasWidget::resizeEvent(QResizeEvent* event) {
@@ -5755,30 +5785,119 @@ void CanvasWidget::StartSmoothScroll(const QPointF& delta) {
         smoothScroll_->clock.start();
     }
     smoothScroll_->target += delta;
-    if (scrollTimer_ == nullptr) {
-        scrollTimer_ = new QTimer(this);
-        scrollTimer_->setTimerType(Qt::PreciseTimer);
-        scrollTimer_->setInterval(8);
-        connect(scrollTimer_, &QTimer::timeout, this, [this]() { UpdateSmoothScroll(); });
-    }
-    scrollTimer_->start();
+    RequestSmoothScrollFrame();
 }
 
 void CanvasWidget::StopSmoothScroll() {
     smoothScroll_.reset();
-    if (scrollTimer_ != nullptr) {
-        scrollTimer_->stop();
+    smoothScrollFramePending_ = false;
+    smoothScrollPaintPending_ = false;
+    if (scrollFrameTimer_ != nullptr) {
+        scrollFrameTimer_->stop();
     }
 }
 
-void CanvasWidget::UpdateSmoothScroll() {
+int CanvasWidget::SmoothScrollDisplayPeriodMs() const {
+#if defined(Q_OS_WIN)
+    DWM_TIMING_INFO timing {};
+    timing.cbSize = sizeof(timing);
+    LARGE_INTEGER frequency {};
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod != 0
+        && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) {
+        const double periodMs = static_cast<double>(timing.qpcRefreshPeriod)
+            * 1000.0 / static_cast<double>(frequency.QuadPart);
+        if (periodMs >= 1.0 && periodMs <= 100.0) {
+            return static_cast<int>(std::lround(periodMs));
+        }
+    }
+#endif
+    // No compositor timing: pace from the screen's refresh rate, and let the
+    // elapsed-time chase absorb a late frame.
+    const QScreen* current = screen();
+    const qreal refresh = current != nullptr ? current->refreshRate() : 0.0;
+    if (!(refresh > 0.0)) {
+        return 16;  // 60 Hz
+    }
+    return std::clamp(static_cast<int>(std::lround(1000.0 / refresh)), 1, 100);
+}
+
+int CanvasWidget::SmoothScrollFrameDelayMs() const {
+    // The next paint should land just after the display's next vblank, so it
+    // is what the compositor presents instead of a frame it overwrites.
+    //
+    // QWindow::requestUpdate() is Qt's display-refresh primitive, and Qt 6.11
+    // implements it on Windows through QDxgiVSyncService (a worker thread
+    // waiting for IDXGIOutput::WaitForVBlank).  That service only knows
+    // windows registered by QRhi's D3D swapchains: a raster QWidget window is
+    // not registered, so QWindowsWindow::requestUpdate falls back to a 5 ms
+    // poll (three times the old tick's display-frame budget).  The compositor
+    // timing query below is the vblank clock available to a raster widget.
+#if defined(Q_OS_WIN)
+    DWM_TIMING_INFO timing {};
+    timing.cbSize = sizeof(timing);
+    LARGE_INTEGER frequency {};
+    LARGE_INTEGER now {};
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod != 0
+        && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0
+        && QueryPerformanceCounter(&now)) {
+        const double ticksPerMs = static_cast<double>(frequency.QuadPart) / 1000.0;
+        const double periodMs = static_cast<double>(timing.qpcRefreshPeriod) / ticksPerMs;
+        const double untilMs = static_cast<double>(timing.qpcVBlank - now.QuadPart) / ticksPerMs;
+        if (periodMs >= 1.0 && periodMs <= 100.0 && untilMs >= -periodMs && untilMs <= 2.0 * periodMs) {
+            // A millisecond of margin lets the queued paint run before the
+            // vblank; a late frame is simply painted for the following one.
+            const double delay = std::max(0.0, untilMs) + 1.0;
+            return std::clamp(static_cast<int>(std::lround(delay)), 1,
+                std::max(1, static_cast<int>(std::lround(2.0 * periodMs))));
+        }
+    }
+#endif
+    return SmoothScrollDisplayPeriodMs();
+}
+
+void CanvasWidget::RequestSmoothScrollFrame() {
+    if (!smoothScroll_.has_value() || smoothScrollFramePending_) {
+        return;
+    }
+    smoothScrollFramePending_ = true;
+    scrollFrameTimer_->start(SmoothScrollFrameDelayMs());
+}
+
+void CanvasWidget::UpdateSmoothScrollFrame() {
+    if (!smoothScroll_.has_value()) {
+        smoothScrollFramePending_ = false;
+        return;
+    }
+    ++smoothScrollFrameCount_;
+    // The whole frame step runs here, in the event loop, never in paintEvent:
+    // PositionOverlays moves the inline editors and the chrome slot touches
+    // other widgets, both of which Qt must not do from inside a paint.
+    AdvanceSmoothScroll();
+    SyncFocusedPage();
+    PositionOverlays();
+    emit ViewportChanged();
+    if (!isVisible()) {
+        // Nothing can present this frame.  Keep the elapsed-time chase and its
+        // viewport state moving as the old tick did, without a paint.
+        smoothScrollFramePending_ = false;
+        RequestSmoothScrollFrame();
+        return;
+    }
+    // Queue exactly one full-canvas paint.  paintEvent releases the frame
+    // clock after it is presented, so the next step cannot start before then.
+    smoothScrollPaintPending_ = true;
+    update();
+}
+
+void CanvasWidget::AdvanceSmoothScroll() {
     if (!smoothScroll_.has_value()) {
         return;
     }
     // Exponential chase: pan approaches the accumulated target by a fixed
     // fraction of the remaining distance per unit time.  Velocity is
     // continuous across notches (no restart), scales with the backlog (a fast
-    // flick moves fast), and is independent of the tick rate.
+    // flick moves fast), and is independent of the frame rate because dt comes
+    // from the clock between presented frames.
     constexpr double kScrollChaseMs = 30.0;
     const double dt = static_cast<double>(smoothScroll_->clock.restart());
     const double step = 1.0 - std::exp(-dt / kScrollChaseMs);
@@ -5788,7 +5907,6 @@ void CanvasWidget::UpdateSmoothScroll() {
         panX_ = static_cast<float>(smoothScroll_->target.x());
         panY_ = static_cast<float>(smoothScroll_->target.y());
         ClampViewportPan();
-        NotifyViewportChanged();
         StopSmoothScroll();
         return;
     }
@@ -5796,16 +5914,18 @@ void CanvasWidget::UpdateSmoothScroll() {
     const float oldY = panY_;
     panX_ += static_cast<float>(dx * step);
     panY_ += static_cast<float>(dy * step);
+    const float unclampedX = panX_;
+    const float unclampedY = panY_;
     ClampViewportPan();
-    if (panX_ == oldX && panY_ == oldY && dt >= 4.0) {
-        // The clamp pinned the pan on a real tick: the accumulated target is
-        // unreachable (e.g. a flick past the document edge), so the chase
-        // would never converge.  Drop the backlog and stop.  A sub-4 ms tick
-        // moves too little to measure and keeps chasing instead.
+    // The clamp pinned the pan: the accumulated target is unreachable (e.g. a
+    // flick past the document edge), so the chase would never converge.  Drop
+    // the backlog and stop.  The elapsed guard keeps chasing after a very
+    // short frame whose step cannot change the float, unless the clamp itself
+    // ate the step; that keeps high-refresh displays converging too.
+    const bool pinnedByEdge = panX_ != unclampedX || panY_ != unclampedY;
+    if (panX_ == oldX && panY_ == oldY && (dt >= 4.0 || pinnedByEdge)) {
         StopSmoothScroll();
-        return;
     }
-    NotifyViewportChanged();
 }
 
 QRect CanvasWidget::PageRegionDirtyRect(std::size_t pageIndex, const QRectF& pageRect) const {
