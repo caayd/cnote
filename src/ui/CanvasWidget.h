@@ -677,6 +677,10 @@ private:
 
     // Widget-space dirty rect covering a page-unit region of `pageIndex`.
     [[nodiscard]] QRect PageRegionDirtyRect(std::size_t pageIndex, const QRectF& pageRect) const;
+    // Widget-space dirty rect covering a stroke's rendered pixels on
+    // `pageIndex`: its point bounds grown by half the pen width (pressure ink
+    // stays inside `width / 2.15`) and the smoothing lookahead margin.
+    [[nodiscard]] QRect StrokeDirtyRect(std::size_t pageIndex, const std::vector<Vec2>& points, float width) const;
     // Widget-space dirty rect covering the live marquee/lasso overlay.
     [[nodiscard]] QRect OverlayDirtyRect() const;
     // Records a transient repaint region and queues it; InvalidateCanvas then

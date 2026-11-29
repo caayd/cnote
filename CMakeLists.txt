@@ -1180,6 +1180,24 @@ if(WIN32)
     cnote_stage_test_runtime(cnote_live_ink_tests)
 endif()
 
+# --- Canvas damage (PERF-012) -----------------------------------------------
+# A local pen action must repaint only the stroke's own pixels: the test
+# asserts the actual QPaintEvent::region() stays inside the stroke bounds, and
+# that every pixel changed by press/append/replacement/commit/cancel lies
+# inside the painted region.  Runs at DPR 1.0 and 1.75 like the canvas
+# geometry test because the dirty rect maps page units through the page view.
+add_executable(cnote_canvas_damage_tests tests/CanvasDamageTests.cpp)
+target_link_libraries(cnote_canvas_damage_tests PRIVATE cnote_ui)
+add_test(NAME canvas_damage_dpr1_qt COMMAND cnote_canvas_damage_tests)
+set_tests_properties(canvas_damage_dpr1_qt PROPERTIES TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.0")
+add_test(NAME canvas_damage_dpr175_qt COMMAND cnote_canvas_damage_tests)
+set_tests_properties(canvas_damage_dpr175_qt PROPERTIES TIMEOUT 120
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.75")
+if(WIN32)
+    cnote_stage_test_runtime(cnote_canvas_damage_tests)
+endif()
+
 # --- Page-surface epoch regression (stroke lag on multi-page documents) ------
 # Keys page rasters on the per-page content epoch instead of the session
 # revision: a stroke commit used to invalidate every visible page's surface

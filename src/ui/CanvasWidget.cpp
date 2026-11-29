@@ -3206,7 +3206,9 @@ void CanvasWidget::HandlePointerPress(const PointerSample& sample) {
     // A handle press turns the hover cursor into the drag's (the rotate hand
     // closes).
     RefreshCursor();
-    update();
+    // No blanket repaint: every interaction reports the pixels it changes
+    // through MarkTransientDirty (and viewport moves through
+    // NotifyViewportChanged), so a press that changes nothing paints nothing.
 }
 
 void CanvasWidget::HandlePointerMove(const PointerSample& sample) {
@@ -3222,7 +3224,7 @@ void CanvasWidget::HandlePointerRelease(const PointerSample& sample) {
     EndSnapGhost(true);
     // The drag's cursor gives way to whatever the pointer now hovers.
     RefreshCursor();
-    update();
+    // The finished interaction's own commit/discard path reports its damage.
 }
 
 void CanvasWidget::HandlePointerCancel(CancelReason reason) {
@@ -3236,7 +3238,7 @@ void CanvasWidget::HandlePointerCancel(CancelReason reason) {
     TrackShapeHold(std::nullopt);
     EndSnapGhost(false);
     RefreshCursor();
-    update();
+    // The cancelled interaction discards its own transient pixels.
 }
 
 void CanvasWidget::TrackShapeHold(std::optional<QPointF> position) {
@@ -4419,16 +4421,22 @@ void CanvasWidget::AppendStrokePoint(Vec2 pagePoint, bool dotted, std::optional<
 
 void CanvasWidget::ReplaceStrokePoints(const std::vector<Vec2>& points, bool dotted) {
     const std::size_t pageIndex = controller_.PendingStrokePage();
+    // The replacement erases the previous preview as well as drawing the new
+    // geometry: dirty both strokes, not the page under them.
+    QRect dirty;
+    if (const Stroke* previous = controller_.PendingStroke(); previous != nullptr) {
+        dirty = StrokeDirtyRect(pageIndex, previous->points, previous->style.width);
+    }
     ResetStrokeLayer();
     controller_.ReplacePendingStrokePoints(points, dotted);
     // Exact line/oval geometry renders with the identity sampling at
     // constant width.
     liveStabilizer_.Reset({}, false);
     liveStroke_ = InkPath { points, {} };
-    const CanvasPageView view = CalculatePageView(pageIndex);
-    if (view.valid) {
-        update(view.rect.toAlignedRect());
-    }
+    const Stroke* replaced = controller_.PendingStroke();
+    const QRect next = StrokeDirtyRect(pageIndex, points,
+        replaced != nullptr ? replaced->style.width : 3.0f);
+    MarkTransientDirty(dirty.isNull() ? next : dirty.united(next));
 }
 
 void CanvasWidget::CommitStroke() {
@@ -4449,6 +4457,13 @@ void CanvasWidget::CommitStroke() {
     controller_.EndStroke();
     ResetStrokeLayer();
     const CanvasPageView view = CalculatePageView(pageIndex);
+    // The live preview and the committed stroke cover the same geometry, and
+    // the raster composite below lands in those same pixels: damage the
+    // stroke's own bounds instead of the page (the ghost/tail margins cover
+    // both the preview's provisional tail and the committed path).
+    const QRect strokeDirty = hasPending
+        ? StrokeDirtyRect(pageIndex, committed.points, committed.style.width)
+        : QRect();
     const float devicePixelRatio = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
     SurfaceEntry* entry = nullptr;
     if (const auto pageSurfaces = surfaces_.find(pageIndex); pageSurfaces != surfaces_.end()) {
@@ -4499,8 +4514,7 @@ void CanvasWidget::CommitStroke() {
             // the next paint (a full re-render of a dense page would stall the
             // stroke the user is already drawing).
             entry->pageEpoch = document.PageEpoch(pageIndex);
-            update(view.rect.toAlignedRect());
-            NotifyViewportChanged();
+            MarkTransientDirty(strokeDirty);
             return;
         }
 
@@ -4547,26 +4561,35 @@ void CanvasWidget::CommitStroke() {
             if (usable) {
                 entry->tileSignature = postCommitSignature;
                 entry->pageEpoch = document.PageEpoch(pageIndex);
-                update(view.rect.toAlignedRect());
-                NotifyViewportChanged();
+                MarkTransientDirty(strokeDirty);
                 return;
             }
         }
     }
 
+    // No reusable raster to composite into: drop the page's surfaces so the
+    // next paint re-renders them, and repaint only the stroke's pixels.
     const auto page = surfaces_.find(pageIndex);
     if (page != surfaces_.end()) {
         surfaces_.erase(page);
     }
-    update(view.valid ? view.rect.toAlignedRect() : rect());
+    MarkTransientDirty(strokeDirty);
 }
 
 void CanvasWidget::DiscardStroke() {
     const std::size_t pageIndex = controller_.PendingStrokePage();
+    // Only the cancelled preview's pixels change: no page ink moves.
+    QRect dirty;
+    if (const Stroke* pending = controller_.PendingStroke(); pending != nullptr) {
+        dirty = StrokeDirtyRect(pageIndex, pending->points, pending->style.width);
+    }
     controller_.CancelStroke();
     ResetStrokeLayer();
-    const CanvasPageView view = CalculatePageView(pageIndex);
-    update(view.valid ? view.rect.toAlignedRect() : rect());
+    if (dirty.isNull()) {
+        // No pending stroke means nothing was previewed.
+        return;
+    }
+    MarkTransientDirty(dirty);
 }
 
 void CanvasWidget::ClearSelection() {
@@ -5541,6 +5564,29 @@ QRect CanvasWidget::PageRegionDirtyRect(std::size_t pageIndex, const QRectF& pag
         static_cast<qreal>(pageRect.width() * view.scale),
         static_cast<qreal>(pageRect.height() * view.scale))
         .toAlignedRect().intersected(rect());
+}
+
+QRect CanvasWidget::StrokeDirtyRect(std::size_t pageIndex, const std::vector<Vec2>& points, float width) const {
+    if (points.empty()) {
+        return {};
+    }
+    float minX = points.front().x;
+    float minY = points.front().y;
+    float maxX = minX;
+    float maxY = minY;
+    for (const Vec2& point : points) {
+        minX = std::min(minX, point.x);
+        minY = std::min(minY, point.y);
+        maxX = std::max(maxX, point.x);
+        maxY = std::max(maxY, point.y);
+    }
+    // style.width / 2 page units also covers pressure ink at 1.6x
+    // (StrokeRenderInkDiameter is width / 2.15 times the factor).
+    const float margin = width * 0.5f + kStrokeDirtyMarginPixels;
+    return PageRegionDirtyRect(pageIndex, QRectF(
+        static_cast<qreal>(minX - margin), static_cast<qreal>(minY - margin),
+        static_cast<qreal>((maxX - minX) + (margin * 2.0f)),
+        static_cast<qreal>((maxY - minY) + (margin * 2.0f))));
 }
 
 void CanvasWidget::MarkTransientDirty(const QRect& logical) {
