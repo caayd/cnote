@@ -24,6 +24,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
@@ -2244,6 +2245,17 @@ bool QtMainWindow::CanvasInteractionActive() const {
 }
 
 bool QtMainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // PERF-045: after the window's first canvas frame, register the bundled
+    // text fonts in idle time.  The registration parses both TTFs (~18 ms cold)
+    // and the first text edit would otherwise stall on it.  A document that
+    // already shows Shantell text registers during that first paint, so this
+    // becomes a no-op there.
+    if (!textFontsWarmScheduled_ && (watched == canvas_ || watched == toolbar_)
+        && event->type() == QEvent::Paint) {
+        textFontsWarmScheduled_ = true;
+        QTimer::singleShot(0, this, []() { text::WarmTextFonts(); });
+    }
+
     // The window-level input feeds the toolbar auto-hide (App::HandleMessage
     // WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_MOUSELEAVE, MessageLoop.cpp:193-396):
     // the QWindow sees every move in client coordinates whichever child is

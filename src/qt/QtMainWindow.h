@@ -328,6 +328,9 @@ private:
     QAction* newViewAction_ = nullptr;
     std::function<CloseDecision()> closeDecision_;
     bool startSizeApplied_ = false;
+    // PERF-045: the bundled text fonts are registered once, in idle time after
+    // the window's first frame, so the first text edit does not pay for it.
+    bool textFontsWarmScheduled_ = false;
 
     void ReportError(const QString& text);
 };

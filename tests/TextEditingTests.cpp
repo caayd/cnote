@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <QFont>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QString>
 #include <QTextCharFormat>
@@ -252,8 +254,29 @@ void TestLayoutIsToScale() {
 
 }  // namespace
 
+// PERF-045: the shell warms the bundled text fonts after its first frame.  The
+// warmup must cover FontForStyle's first Shantell Sans request (otherwise it
+// only moves work around) and must register at most once per process.
+void TestBundledFontWarmup() {
+    const std::uint64_t before = cnote::text::TextFontRegistrationCount();
+    cnote::text::WarmTextFonts();
+    const std::uint64_t warmed = cnote::text::TextFontRegistrationCount();
+    Check(warmed == before || warmed == before + 1U, "warming registers the bundled fonts at most once");
+
+    cnote::PageTextStyle style {};
+    style.fontSize = 18.0f;
+    style.fontFamily = cnote::TextFontFamily::ShantellSans;
+    const QFont font = cnote::text::FontForStyle(style);
+    Check(cnote::text::TextFontRegistrationCount() == warmed,
+        "the warmup covers the first bundled-font style request");
+    Check(QFontInfo(font).family() == QStringLiteral("Shantell Sans"),
+        "the bundled family resolves after the warmup");
+}
+
 int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
+
+    TestBundledFontWarmup();
 
     // --- style conversion round trip ----------------------------------------
     cnote::PageTextStyle style {};
