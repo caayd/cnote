@@ -1535,6 +1535,29 @@ QRect CanvasWidget::SelectionDirtyRect(std::size_t pageIndex) const {
     return SelectionDirtyRect(*bounds, pageIndex);
 }
 
+QRect CanvasWidget::SelectionOverlayDirtyRect(std::size_t pageIndex) const {
+    const PageSelection& selection = controller_.SelectionFor(pageIndex);
+    if (selection.Empty()) {
+        return {};
+    }
+    const CanvasPageView view = CalculatePageView(pageIndex);
+    QRect dirty;
+    if (const std::optional<SelectionBounds> bounds = SelectionBoundsForPage(pageIndex);
+        bounds.has_value()) {
+        dirty = SelectionDirtyRect(*bounds, pageIndex);
+    }
+    if (!selection.pdfText.empty()) {
+        // PDF text has no object bounds; its translucent highlight stays
+        // inside the page, so the page rect is the bounded superset.
+        const QRect pageRect = view.valid ? view.rect.toAlignedRect().intersected(rect()) : rect();
+        dirty = dirty.isNull() ? pageRect : dirty.united(pageRect);
+    }
+    if (dirty.isNull()) {
+        return view.valid ? view.rect.toAlignedRect().intersected(rect()) : rect();
+    }
+    return dirty;
+}
+
 QRect CanvasWidget::SelectionDirtyRect(const SelectionBounds& bounds, std::size_t pageIndex) const {
     const CanvasPageView view = CalculatePageView(pageIndex);
     if (!view.valid) {
@@ -1631,6 +1654,8 @@ void CanvasWidget::NotifyDocumentChanged() {
     // refresh intervals (measured on dense-1000x100 at a 0.8 s cadence).
     // Inserted, removed or resized pages move the layout under the viewport.
     const Document* document = &controller_.DocumentRef();
+    bool sessionChanged = false;
+    QRegion overlayDirty;
     if (document != sessionDocument_) {
         // A different session (AttachSession swaps the document under the same
         // controller): pending-erase refs, fade tiles and gesture rasters all
@@ -1640,9 +1665,23 @@ void CanvasWidget::NotifyDocumentChanged() {
         router_->CancelInteraction();
         ReleasePendingErase();
         gesture_ = GestureSurface {};
+        EndGestureOverlay();
         ResetStrokeLayer();
+        liveStroke_ = InkPath {};
         transformSession_.reset();
         transientDirty_ = QRegion();
+        sessionChanged = true;
+    }
+    // Transient overlays the old blanket repaint used to erase implicitly: a
+    // commit from another view aborts this view's pending stroke and page
+    // gesture in the controller, and their pixels can sit outside every page
+    // the commit changed.  This view's own stroke commit reports its stroke
+    // itself (committingPageIndex_), so only an aborted preview is erased here.
+    if (!committingPageIndex_.has_value()
+        && controller_.PendingStroke() == nullptr && !liveStroke_.points.empty()) {
+        overlayDirty += StrokeDirtyRect(liveStrokePage_, liveStroke_.points, liveStrokeWidth_);
+        ResetStrokeLayer();
+        liveStroke_ = InkPath {};
     }
     // The gesture overlay and the transform session cache selection index
     // lists and bounds captured at gesture begin.  A commit from another view
@@ -1650,11 +1689,85 @@ void CanvasWidget::NotifyDocumentChanged() {
     // page under it), so with no controller gesture left those indices can name
     // different objects; drop the geometry instead of painting from it.
     if (!controller_.GesturePageIndex().has_value()) {
+        if (!gesture_.only.Empty() || !gesture_.excluded.Empty() || transformSession_.has_value()) {
+            // Handles and the rotate grip reach past the page; erase the frame
+            // at its last painted bounds, plus the vacated region the overlay
+            // patched (the selection bounds at gesture begin).
+            overlayDirty += gestureSelectionBounds_.has_value()
+                ? SelectionDirtyRect(*gestureSelectionBounds_, gesture_.pageIndex)
+                : SelectionDirtyRect(gesture_.pageIndex);
+            if (!gesture_.patchRegion.isNull()) {
+                overlayDirty += PageRegionDirtyRect(gesture_.pageIndex, gesture_.patchRegion);
+            }
+        }
         EndGestureOverlay();
         transformSession_.reset();
     }
     SyncFocusedPage();
-    update();
+
+    // Damage only what the commit can have changed.  A page count or page-size
+    // change moves every page below it, and a session swap invalidates the
+    // cached placement: repaint the whole widget.  Otherwise the page rasters
+    // are content-keyed, so a page whose cached surface is still stamped with
+    // the page's current epoch is pixel-identical (the commit composite
+    // re-stamps its entry) and needs no damage; a stale page is damaged at its
+    // own rect.
+    const std::size_t pageCount = document->PageCount();
+    bool layoutChanged = sessionChanged || pageCount != knownPageCount_
+        || knownPageSizes_.size() != pageCount;
+    if (!layoutChanged) {
+        for (std::size_t index = 0; index < pageCount; ++index) {
+            const Page& page = document->PageAt(index);
+            if (page.width != knownPageSizes_[index].first
+                || page.height != knownPageSizes_[index].second) {
+                layoutChanged = true;
+                break;
+            }
+        }
+    }
+    knownPageCount_ = pageCount;
+    knownPageSizes_.resize(pageCount);
+    for (std::size_t index = 0; index < pageCount; ++index) {
+        const Page& page = document->PageAt(index);
+        knownPageSizes_[index] = { page.width, page.height };
+    }
+    if (layoutChanged) {
+        update();
+        return;
+    }
+    // A commit can remap or clear the selection without changing the page
+    // raster it landed on (a remote action shifts indices, or mapping fails
+    // and clears a selection living on another page).  Damage the union of
+    // where the chrome was last painted and where it belongs now; the handles
+    // reach past the page, so a changed page's rect alone does not cover them.
+    QRegion selectionDirty;
+    for (std::size_t index = 0; index < pageCount; ++index) {
+        selectionDirty += SelectionOverlayDirtyRect(index);
+    }
+    if (selectionDirty != paintedSelectionDirty_) {
+        overlayDirty += selectionDirty;
+        overlayDirty += paintedSelectionDirty_;
+    }
+
+    const float devicePixelRatio = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
+    QRegion dirty = overlayDirty;
+    for (const CanvasPageView& view : CalculatePageViews()) {
+        if (!view.valid || view.pageIndex >= pageCount
+            || !view.rect.intersects(QRectF(rect()))) {
+            continue;
+        }
+        if (committingPageIndex_.has_value() && *committingPageIndex_ == view.pageIndex) {
+            // This view's own stroke commit reports only the stroke's pixels.
+            continue;
+        }
+        if (FindSurfaceEntry(view.pageIndex, view.scale, devicePixelRatio) != nullptr) {
+            continue;
+        }
+        dirty += view.rect.toAlignedRect().intersected(rect());
+    }
+    if (!dirty.isEmpty()) {
+        update(dirty);
+    }
 }
 
 void CanvasWidget::SetPdfBackgroundProvider(render::PdfBackgroundProvider* provider) {
@@ -3206,7 +3319,9 @@ void CanvasWidget::HandlePointerPress(const PointerSample& sample) {
     // A handle press turns the hover cursor into the drag's (the rotate hand
     // closes).
     RefreshCursor();
-    update();
+    // No blanket repaint: every interaction reports the pixels it changes
+    // through MarkTransientDirty (and viewport moves through
+    // NotifyViewportChanged), so a press that changes nothing paints nothing.
 }
 
 void CanvasWidget::HandlePointerMove(const PointerSample& sample) {
@@ -3222,7 +3337,7 @@ void CanvasWidget::HandlePointerRelease(const PointerSample& sample) {
     EndSnapGhost(true);
     // The drag's cursor gives way to whatever the pointer now hovers.
     RefreshCursor();
-    update();
+    // The finished interaction's own commit/discard path reports its damage.
 }
 
 void CanvasWidget::HandlePointerCancel(CancelReason reason) {
@@ -3236,7 +3351,7 @@ void CanvasWidget::HandlePointerCancel(CancelReason reason) {
     TrackShapeHold(std::nullopt);
     EndSnapGhost(false);
     RefreshCursor();
-    update();
+    // The cancelled interaction discards its own transient pixels.
 }
 
 void CanvasWidget::TrackShapeHold(std::optional<QPointF> position) {
@@ -4354,6 +4469,8 @@ void CanvasWidget::BeginStroke(std::size_t pageIndex, Vec2 pagePoint, bool dotte
     // pen half-width and the smoothing lookahead margin.
     const Stroke* begun = controller_.PendingStroke();
     const float width = begun != nullptr ? begun->style.width : 3.0f;
+    liveStrokePage_ = pageIndex;
+    liveStrokeWidth_ = width;
     const float margin = width * 0.5f + kStrokeDirtyMarginPixels;
     MarkTransientDirty(PageRegionDirtyRect(pageIndex, QRectF(
         static_cast<qreal>(pagePoint.x - margin), static_cast<qreal>(pagePoint.y - margin),
@@ -4419,16 +4536,23 @@ void CanvasWidget::AppendStrokePoint(Vec2 pagePoint, bool dotted, std::optional<
 
 void CanvasWidget::ReplaceStrokePoints(const std::vector<Vec2>& points, bool dotted) {
     const std::size_t pageIndex = controller_.PendingStrokePage();
+    // The replacement erases the previous preview as well as drawing the new
+    // geometry: dirty both strokes, not the page under them.
+    QRect dirty;
+    if (const Stroke* previous = controller_.PendingStroke(); previous != nullptr) {
+        dirty = StrokeDirtyRect(pageIndex, previous->points, previous->style.width);
+    }
     ResetStrokeLayer();
     controller_.ReplacePendingStrokePoints(points, dotted);
     // Exact line/oval geometry renders with the identity sampling at
     // constant width.
     liveStabilizer_.Reset({}, false);
     liveStroke_ = InkPath { points, {} };
-    const CanvasPageView view = CalculatePageView(pageIndex);
-    if (view.valid) {
-        update(view.rect.toAlignedRect());
-    }
+    const Stroke* replaced = controller_.PendingStroke();
+    liveStrokePage_ = pageIndex;
+    liveStrokeWidth_ = replaced != nullptr ? replaced->style.width : 3.0f;
+    const QRect next = StrokeDirtyRect(pageIndex, points, liveStrokeWidth_);
+    MarkTransientDirty(dirty.isNull() ? next : dirty.united(next));
 }
 
 void CanvasWidget::CommitStroke() {
@@ -4446,9 +4570,24 @@ void CanvasWidget::CommitStroke() {
     // raster is the page's own (indices shift on insert/remove) and keys the
     // composite fast path.
     const std::uint64_t epochBeforeCommit = document.PageEpoch(pageIndex);
+    // EndStroke emits SessionChanged synchronously, before the composite below
+    // re-stamps the page's surface.  This view knows its own commit only
+    // changes the stroke's pixels, so NotifyDocumentChanged must leave this
+    // page to the stroke damage; every other view still sees the stale epoch
+    // and damages its page rect.
+    committingPageIndex_ = pageIndex;
     controller_.EndStroke();
+    committingPageIndex_.reset();
     ResetStrokeLayer();
+    liveStroke_ = InkPath {};
     const CanvasPageView view = CalculatePageView(pageIndex);
+    // The live preview and the committed stroke cover the same geometry, and
+    // the raster composite below lands in those same pixels: damage the
+    // stroke's own bounds instead of the page (the ghost/tail margins cover
+    // both the preview's provisional tail and the committed path).
+    const QRect strokeDirty = hasPending
+        ? StrokeDirtyRect(pageIndex, committed.points, committed.style.width)
+        : QRect();
     const float devicePixelRatio = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
     SurfaceEntry* entry = nullptr;
     if (const auto pageSurfaces = surfaces_.find(pageIndex); pageSurfaces != surfaces_.end()) {
@@ -4499,8 +4638,7 @@ void CanvasWidget::CommitStroke() {
             // the next paint (a full re-render of a dense page would stall the
             // stroke the user is already drawing).
             entry->pageEpoch = document.PageEpoch(pageIndex);
-            update(view.rect.toAlignedRect());
-            NotifyViewportChanged();
+            MarkTransientDirty(strokeDirty);
             return;
         }
 
@@ -4547,26 +4685,36 @@ void CanvasWidget::CommitStroke() {
             if (usable) {
                 entry->tileSignature = postCommitSignature;
                 entry->pageEpoch = document.PageEpoch(pageIndex);
-                update(view.rect.toAlignedRect());
-                NotifyViewportChanged();
+                MarkTransientDirty(strokeDirty);
                 return;
             }
         }
     }
 
+    // No reusable raster to composite into: drop the page's surfaces so the
+    // next paint re-renders them, and repaint only the stroke's pixels.
     const auto page = surfaces_.find(pageIndex);
     if (page != surfaces_.end()) {
         surfaces_.erase(page);
     }
-    update(view.valid ? view.rect.toAlignedRect() : rect());
+    MarkTransientDirty(strokeDirty);
 }
 
 void CanvasWidget::DiscardStroke() {
     const std::size_t pageIndex = controller_.PendingStrokePage();
+    // Only the cancelled preview's pixels change: no page ink moves.
+    QRect dirty;
+    if (const Stroke* pending = controller_.PendingStroke(); pending != nullptr) {
+        dirty = StrokeDirtyRect(pageIndex, pending->points, pending->style.width);
+    }
     controller_.CancelStroke();
     ResetStrokeLayer();
-    const CanvasPageView view = CalculatePageView(pageIndex);
-    update(view.valid ? view.rect.toAlignedRect() : rect());
+    liveStroke_ = InkPath {};
+    if (dirty.isNull()) {
+        // No pending stroke means nothing was previewed.
+        return;
+    }
+    MarkTransientDirty(dirty);
 }
 
 void CanvasWidget::ClearSelection() {
@@ -5543,6 +5691,29 @@ QRect CanvasWidget::PageRegionDirtyRect(std::size_t pageIndex, const QRectF& pag
         .toAlignedRect().intersected(rect());
 }
 
+QRect CanvasWidget::StrokeDirtyRect(std::size_t pageIndex, const std::vector<Vec2>& points, float width) const {
+    if (points.empty()) {
+        return {};
+    }
+    float minX = points.front().x;
+    float minY = points.front().y;
+    float maxX = minX;
+    float maxY = minY;
+    for (const Vec2& point : points) {
+        minX = std::min(minX, point.x);
+        minY = std::min(minY, point.y);
+        maxX = std::max(maxX, point.x);
+        maxY = std::max(maxY, point.y);
+    }
+    // style.width / 2 page units also covers pressure ink at 1.6x
+    // (StrokeRenderInkDiameter is width / 2.15 times the factor).
+    const float margin = width * 0.5f + kStrokeDirtyMarginPixels;
+    return PageRegionDirtyRect(pageIndex, QRectF(
+        static_cast<qreal>(minX - margin), static_cast<qreal>(minY - margin),
+        static_cast<qreal>((maxX - minX) + (margin * 2.0f)),
+        static_cast<qreal>((maxY - minY) + (margin * 2.0f))));
+}
+
 void CanvasWidget::MarkTransientDirty(const QRect& logical) {
     if (logical.isEmpty()) {
         return;
@@ -5925,6 +6096,11 @@ QPointF CanvasWidget::SelectionRotateHandlePosition(const QRectF& frame) {
 }
 
 void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
+    // Where this frame's committed selection chrome lands: a later document
+    // notification that changes the selection erases exactly these pixels.
+    // Filled inside the draw loops so the paint does not lay the pages out
+    // once more.
+    paintedSelectionDirty_ = QRegion();
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
 
@@ -5953,6 +6129,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         if (!selected.bounds.has_value()) {
             continue;
         }
+        paintedSelectionDirty_ += SelectionDirtyRect(*selected.bounds, view.pageIndex);
         const QRectF frame = SelectionFrameRect(view, *selected.bounds);
 
         painter.setBrush(Qt::NoBrush);
@@ -5997,6 +6174,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         if (!hasCommitted && !showLive) {
             continue;
         }
+        paintedSelectionDirty_ += view.rect.toAlignedRect().intersected(rect());
         const Document& document = controller_.DocumentRef();
         const Page& page = document.PageAt(view.pageIndex);
         // Padding shrinks with zoom like the reference's 0.75 / scale; the
