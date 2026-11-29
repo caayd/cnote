@@ -28,6 +28,9 @@ namespace cnote::text {
 
 namespace {
 
+// Process-wide diagnostic: the bundled TTF registration runs at most once.
+std::uint64_t g_textFontRegistrations = 0;
+
 // Points-per-page-unit lives in the header (kPointsPerPageUnit); callers like
 // CanvasWidget convert the pending popup size with the same factor.
 constexpr float kPointsPerPixel = kPointsPerPageUnit;
@@ -67,9 +70,18 @@ void EnsureTextFonts() {
     QFontDatabase::addApplicationFont(QStringLiteral(":/cnote/fonts/ShantellSans.ttf"));
     QFontDatabase::addApplicationFont(QStringLiteral(":/cnote/fonts/ShantellSans-Italic.ttf"));
     registered = true;
+    ++g_textFontRegistrations;
 }
 
 }  // namespace
+
+void WarmTextFonts() {
+    EnsureTextFonts();
+}
+
+std::uint64_t TextFontRegistrationCount() noexcept {
+    return g_textFontRegistrations;
+}
 
 QString TextFontFamilyName(TextFontFamily family) {
     switch (family) {
