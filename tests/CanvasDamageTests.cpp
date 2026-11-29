@@ -145,15 +145,24 @@ QImage Grab(QWidget& widget) {
 // Returns the number of differing pixels outside the region; `differing`
 // receives the total number of changed pixels.
 qint64 DifferencesOutside(const QImage& before, const QImage& after, const QRegion& painted,
-    qint64* differing) {
+    const QSize& logicalWidgetSize, qint64* differing) {
     *differing = 0;
     if (before.size() != after.size()) {
         return static_cast<qint64>(after.width()) * after.height();
     }
     const qreal dpr = after.devicePixelRatio() > 0.0 ? after.devicePixelRatio() : 1.0;
+    // Only device pixels wholly inside the widget's logical rect belong to the
+    // canvas paint.  At a fractional DPR the widget's last device row/column is
+    // only partially covered: Qt composites that fragment from the window, not
+    // from paintEvent (which clips to the logical rect), and the offscreen
+    // backing store may leave a different fragment there between grabs.
+    const int paintedWidth = std::min(after.width(),
+        static_cast<int>(std::floor(static_cast<qreal>(logicalWidgetSize.width()) * dpr)));
+    const int paintedHeight = std::min(after.height(),
+        static_cast<int>(std::floor(static_cast<qreal>(logicalWidgetSize.height()) * dpr)));
     qint64 outside = 0;
-    for (int y = 0; y < after.height(); ++y) {
-        for (int x = 0; x < after.width(); ++x) {
+    for (int y = 0; y < paintedHeight; ++y) {
+        for (int x = 0; x < paintedWidth; ++x) {
             if (before.pixel(x, y) == after.pixel(x, y)) {
                 continue;
             }
@@ -209,7 +218,7 @@ Record Measure(QWidget& widget, PaintRegionWatcher& watcher, const char* action,
     }
     Record record { action, area, static_cast<qint64>(expected.width()) * expected.height(),
         paints, 0, 0 };
-    record.outside = DifferencesOutside(before, after, painted, &record.differing);
+    record.outside = DifferencesOutside(before, after, painted, widget.size(), &record.differing);
     std::printf("  view=(%.0f,%.0f %.0fx%.0f) scale=%.3f paintedRects=%d\n",
         view.rect.left(), view.rect.top(), view.rect.width(), view.rect.height(),
         static_cast<double>(view.scale), painted.rectCount());
@@ -489,7 +498,7 @@ int main(int argc, char** argv) {
             }
             const QImage afterUndo = Grab(*appCanvas);
             qint64 undoDiffering = 0;
-            const qint64 undoOutside = DifferencesOutside(beforeUndo, afterUndo, undoRegion, &undoDiffering);
+            const qint64 undoOutside = DifferencesOutside(beforeUndo, afterUndo, undoRegion, appWidgetRect.size(), &undoDiffering);
             std::printf("DAMAGE %-10s area=%lld expected=%lld paints=%d widget=%lld page=%lld differing=%lld outside=%lld\n",
                 "app-undo", static_cast<long long>(undoArea),
                 static_cast<long long>(pageRect.width()) * pageRect.height(),
@@ -511,7 +520,7 @@ int main(int argc, char** argv) {
             const QImage afterInsert = Grab(*appCanvas);
             qint64 insertDiffering = 0;
             const qint64 insertOutside = DifferencesOutside(
-                beforeInsert, afterInsert, insertRegion, &insertDiffering);
+                beforeInsert, afterInsert, insertRegion, appWidgetRect.size(), &insertDiffering);
             qint64 insertArea = 0;
             for (const QRect& part : insertRegion) {
                 insertArea += static_cast<qint64>(part.width()) * static_cast<qint64>(part.height());
