@@ -246,9 +246,9 @@ void TestBandGeometryAndFrameInset() {
 
     // Hover driven from the native hit test (the shell path) matches the widget's
     // own hover: it sets the control under the cursor and clears elsewhere.
-    toolbar.UpdateHoverAtHostPosition(QPointF(toolbar.x() + close.center().x(), toolbar.y() + close.center().y()));
+    toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(QPointF(toolbar.x() + close.center().x(), toolbar.y() + close.center().y())));
     Check(toolbar.HoveredControl() == cnote::ui::ToolbarControl::Close, "native hover sets close");
-    toolbar.UpdateHoverAtHostPosition(QPointF(toolbar.x() + 700.0, toolbar.y() + 20.0));
+    toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(QPointF(toolbar.x() + 700.0, toolbar.y() + 20.0)));
     Check(toolbar.HoveredControl() == cnote::ui::ToolbarControl::None, "native hover clears on the caption strip");
 }
 
@@ -331,7 +331,7 @@ void TestMaximizeGlyphTransition() {
     const QPoint fillPoint = physicalPoint(closeRect);
     const QColor restFill = QImage(toolbar.grab().toImage()).pixelColor(fillPoint);
     Check(!Reddish(restFill), "resting close button does not paint the hover red");
-    toolbar.UpdateHoverAtHostPosition(QPointF(toolbar.x() + closeRect.center().x(), toolbar.y() + closeRect.center().y()));
+    toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(QPointF(toolbar.x() + closeRect.center().x(), toolbar.y() + closeRect.center().y())));
     const QColor hoverFill = QImage(toolbar.grab().toImage()).pixelColor(fillPoint);
     Check(Reddish(hoverFill) && hoverFill.red() > 150, "close hover paints the system red");
     toolbar.SetPressedControl(cnote::ui::ToolbarControl::Close);
@@ -345,7 +345,7 @@ void TestMaximizeGlyphTransition() {
     const QRect minRect = toolbar.ControlRect(cnote::ui::ToolbarControl::Minimize).toAlignedRect();
     const QPoint minFillPoint = physicalPoint(minRect);
     const QColor minRestFill = QImage(toolbar.grab().toImage()).pixelColor(minFillPoint);
-    toolbar.UpdateHoverAtHostPosition(QPointF(toolbar.x() + minRect.center().x(), toolbar.y() + minRect.center().y()));
+    toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(QPointF(toolbar.x() + minRect.center().x(), toolbar.y() + minRect.center().y())));
     const QColor minHoverFill = QImage(toolbar.grab().toImage()).pixelColor(minFillPoint);
     Check(!Reddish(minHoverFill) && !Greenish(minHoverFill),
         "minimize hover does not paint a saturated colour");
@@ -353,7 +353,7 @@ void TestMaximizeGlyphTransition() {
             || std::abs(minHoverFill.green() - minRestFill.green()) > 3
             || std::abs(minHoverFill.blue() - minRestFill.blue()) > 3,
         "minimize hover changes the fill");
-    toolbar.UpdateHoverAtHostPosition(QPointF(toolbar.x() + 700.0, toolbar.y() + 20.0));
+    toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(QPointF(toolbar.x() + 700.0, toolbar.y() + 20.0)));
 
     // The band transition itself: 34 -> 39 logical pixels.
     toolbar.SetMaximized(false);

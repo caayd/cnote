@@ -65,18 +65,6 @@ namespace cnote::qt {
 namespace {
 
 #if defined(Q_OS_WIN)
-// Reference WindowFrameThicknessX/Y (Layout.cpp:110-113, MessageLoop.cpp:68-70):
-// the resize border plus the padded border at the window's DPI.
-int NativeFrameThicknessX(HWND window) {
-    const UINT dpi = GetDpiForWindow(window);
-    return GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-}
-
-int NativeFrameThicknessY(HWND window) {
-    const UINT dpi = GetDpiForWindow(window);
-    return GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-}
-
 LRESULT HitCodeFor(ui::WindowChromeHit hit) {
     switch (hit) {
         case ui::WindowChromeHit::Caption: return HTCAPTION;
@@ -180,31 +168,30 @@ enum class TextToggle {
     Underline,
 };
 
-// Read through the font, like the model capture (StyleForCharFormat).
-bool HasToggle(const QTextCharFormat& format, TextToggle toggle) {
+struct TextToggleState {
+    bool bold = true;
+    bool italic = true;
+    bool underline = true;
+};
+
+TextToggleState TogglesOf(const QTextCharFormat& format) {
     const QFont font = format.font();
-    switch (toggle) {
-    case TextToggle::Bold:
-        return font.bold();
-    case TextToggle::Italic:
-        return font.italic();
-    case TextToggle::Underline:
-    default:
-        return font.underline();
-    }
+    return { font.bold(), font.italic(), font.underline() };
 }
 
 // Whether every selected character - or, without a selection, the typing
-// format - has the toggle on.  Asking only the caret's format answered for
-// the character before the caret, which for a selection made leftwards lies
-// outside it.
-bool SelectionHas(const QTextEdit& editor, TextToggle toggle) {
+// format - has each toggle on, read in one fragment pass.  Asking only the
+// caret's format answered for the character before the caret, which for a
+// selection made leftwards lies outside it.  TextStyleFromEditor used to walk
+// the same fragments once per toggle (PERF-046).
+TextToggleState SelectionToggles(const QTextEdit& editor) {
     const QTextCursor cursor = editor.textCursor();
     if (!cursor.hasSelection()) {
-        return HasToggle(editor.currentCharFormat(), toggle);
+        return TogglesOf(editor.currentCharFormat());
     }
     const int start = cursor.selectionStart();
     const int end = cursor.selectionEnd();
+    TextToggleState state;
     for (QTextBlock block = editor.document()->findBlock(start); block.isValid() && block.position() < end;
          block = block.next()) {
         for (QTextBlock::iterator iterator = block.begin(); !iterator.atEnd(); ++iterator) {
@@ -212,12 +199,28 @@ bool SelectionHas(const QTextEdit& editor, TextToggle toggle) {
             if (fragment.position() + fragment.length() <= start || fragment.position() >= end) {
                 continue;
             }
-            if (!HasToggle(fragment.charFormat(), toggle)) {
-                return false;
+            const TextToggleState run = TogglesOf(fragment.charFormat());
+            state.bold = state.bold && run.bold;
+            state.italic = state.italic && run.italic;
+            state.underline = state.underline && run.underline;
+            if (!state.bold && !state.italic && !state.underline) {
+                return state;
             }
         }
     }
-    return true;
+    return state;
+}
+
+bool ToggleOn(const TextToggleState& state, TextToggle toggle) {
+    switch (toggle) {
+    case TextToggle::Bold:
+        return state.bold;
+    case TextToggle::Italic:
+        return state.italic;
+    case TextToggle::Underline:
+    default:
+        return state.underline;
+    }
 }
 
 // A toolbar toggle switches the property on for the whole selection unless
@@ -228,7 +231,7 @@ QTextCharFormat ToggleModifier(const QTextEdit* editor, TextToggle toggle) {
     if (editor == nullptr) {
         return modifier;
     }
-    const bool on = !SelectionHas(*editor, toggle);
+    const bool on = !ToggleOn(SelectionToggles(*editor), toggle);
     switch (toggle) {
     case TextToggle::Bold:
         modifier.setFontWeight(on ? QFont::Bold : QFont::Normal);
@@ -263,9 +266,10 @@ PageTextStyle TextStyleFromEditor(const QTextEdit* editor) {
     if (format.hasProperty(QTextFormat::FontPointSize)) {
         style.fontSize = static_cast<float>(format.fontPointSize());
     }
-    style.bold = SelectionHas(*editor, TextToggle::Bold);
-    style.italic = SelectionHas(*editor, TextToggle::Italic);
-    style.underline = SelectionHas(*editor, TextToggle::Underline);
+    const TextToggleState toggles = SelectionToggles(*editor);
+    style.bold = toggles.bold;
+    style.italic = toggles.italic;
+    style.underline = toggles.underline;
     return style;
 }
 
@@ -1878,6 +1882,10 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
         QWindowSystemInterface::flushWindowSystemEvents();
     }
     switch (msg->message) {
+    case WM_DPICHANGED:
+        // The cached native frame metrics belong to the previous DPI.
+        InvalidateNativeFrameMetrics();
+        return false;
     case WM_NCCALCSIZE:
         // App::HandleMessage (MessageLoop.cpp:87): the whole window rectangle is
         // client area, so the caption is never drawn.  The WS_OVERLAPPEDWINDOW
@@ -1907,6 +1915,7 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
             static_cast<qreal>(clientCursor.x) / ratio,
             static_cast<qreal>(clientCursor.y) / ratio);
 
+        qreal visibleBand = 0.0;
         if (toolbar_ != nullptr) {
             const bool interactionActive = canvas_ != nullptr
                 && canvas_->ActiveInteraction() != ui::InteractionKind::None;
@@ -1915,7 +1924,7 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
             // hover state, because the caption strip's mouse moves arrive as
             // non-client messages the widget never sees.
             toolbar_->UpdateAutoHideForCursor(clientPosition, interactionActive);
-            toolbar_->UpdateHoverAtHostPosition(clientPosition);
+            visibleBand = toolbar_->VisibleToolbarHeight();
         }
 
         ui::WindowChromeHitTest hit;
@@ -1923,15 +1932,21 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
             QPoint(windowRect.left, windowRect.top),
             QSize(windowRect.right - windowRect.left, windowRect.bottom - windowRect.top));
         hit.cursor = screenCursor;
-        hit.frameThicknessX = NativeFrameThicknessX(window);
-        hit.frameThicknessY = NativeFrameThicknessY(window);
+        const NativeFrameMetrics& nativeMetrics = CurrentNativeFrameMetrics();
+        hit.frameThicknessX = nativeMetrics.frameThicknessX;
+        hit.frameThicknessY = nativeMetrics.frameThicknessY;
         hit.maximized = IsZoomed(window) != FALSE;
         hit.cursorInBand = toolbar_ != nullptr
             && clientPosition.y() >= 0.0
-            && clientPosition.y() < toolbar_->VisibleToolbarHeight();
+            && clientPosition.y() < visibleBand;
+        // Resolve the control once and share it between the hover state and the
+        // native hit code (PERF-040): the point, band and layout are identical.
         const ui::ToolbarControl control = hit.cursorInBand
             ? toolbar_->ControlAtHostPosition(clientPosition)
             : ui::ToolbarControl::None;
+        if (toolbar_ != nullptr) {
+            toolbar_->SetHoveredControl(control);
+        }
         hit.cursorOverToolbarControl = control != ui::ToolbarControl::None;
         hit.cursorOverMinButton = control == ui::ToolbarControl::Minimize;
         hit.cursorOverMaxButton = control == ui::ToolbarControl::Maximize;
@@ -2120,18 +2135,44 @@ ui::ToolbarControl QtMainWindow::CaptionControlAtClientPosition(qintptr lParam) 
 }
 #endif  // Q_OS_WIN
 
+#if defined(Q_OS_WIN)
+const QtMainWindow::NativeFrameMetrics& QtMainWindow::CurrentNativeFrameMetrics() {
+    const HWND window = reinterpret_cast<HWND>(winId());
+    const quintptr windowKey = reinterpret_cast<quintptr>(window);
+    const UINT dpi = GetDpiForWindow(window);
+    if (nativeFrameMetrics_.window == windowKey && nativeFrameMetrics_.dpi == dpi) {
+        return nativeFrameMetrics_;
+    }
+    // Reference WindowFrameThicknessX/Y (Layout.cpp:110-113,
+    // MessageLoop.cpp:68-70): the resize border plus the padded border at the
+    // window's DPI.  Cached because a hit test asked for them per pointer
+    // message; WM_DPICHANGED also drops the entry.
+    nativeFrameMetrics_.window = windowKey;
+    nativeFrameMetrics_.dpi = dpi;
+    nativeFrameMetrics_.frameThicknessX =
+        GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    nativeFrameMetrics_.frameThicknessY =
+        GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+    return nativeFrameMetrics_;
+}
+
+void QtMainWindow::InvalidateNativeFrameMetrics() {
+    nativeFrameMetrics_.window = 0;
+    nativeFrameMetrics_.dpi = 0;
+}
+#endif
+
 void QtMainWindow::UpdateNativeFrameThickness() {
     if (toolbar_ == nullptr) {
         return;
     }
 #if defined(Q_OS_WIN)
-    const QWindow* handle = windowHandle();
-    if (handle == nullptr) {
+    if (windowHandle() == nullptr) {
         toolbar_->SetFrameThicknessX(0.0);
         return;
     }
     const qreal ratio = devicePixelRatioF() > 0.0 ? devicePixelRatioF() : 1.0;
-    toolbar_->SetFrameThicknessX(static_cast<qreal>(NativeFrameThicknessX(reinterpret_cast<HWND>(handle->winId()))) / ratio);
+    toolbar_->SetFrameThicknessX(static_cast<qreal>(CurrentNativeFrameMetrics().frameThicknessX) / ratio);
 #else
     // Only the Windows chrome removes the caption, so only Windows needs the
     // frame inset the maximized layout subtracts from the caption cluster.

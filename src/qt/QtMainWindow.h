@@ -160,6 +160,20 @@ private:
     // caption cluster from the window's right edge by that width because the
     // maximized client area extends past the work area by the frame.
     void UpdateNativeFrameThickness();
+#if defined(Q_OS_WIN)
+    // Per-HWND/DPI native frame metrics.  A hit test used to query
+    // GetSystemMetricsForDpi on every pointer message; the key also catches an
+    // HWND change, and WM_DPICHANGED drops the entry.
+    struct NativeFrameMetrics {
+        quintptr window = 0;
+        unsigned int dpi = 0;
+        int frameThicknessX = 0;
+        int frameThicknessY = 0;
+    };
+    [[nodiscard]] const NativeFrameMetrics& CurrentNativeFrameMetrics();
+    void InvalidateNativeFrameMetrics();
+    NativeFrameMetrics nativeFrameMetrics_ {};
+#endif
     void UpdateChrome();
     // Viewport-dependent chrome only: the zoom readout and the sidebar's page
     // indicator.  A pan/zoom tick must never rebuild the title, command

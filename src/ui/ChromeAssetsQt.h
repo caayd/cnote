@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <QColor>
 #include <QPixmap>
 #include <QSize>
@@ -36,5 +38,10 @@ void EnsureChromeResources();
 // pixmap when the artwork cannot be loaded; callers then paint their own
 // fallback glyph, exactly like the legacy PaintSvgOrFallbackLabel path.
 [[nodiscard]] QPixmap ChromeIconPixmap(const QString& fileName, const QSize& size, const QColor& color, qreal devicePixelRatio = 1.0);
+
+// Diagnostic counter: ChromeIconPath resolutions.  A cache hit in
+// ChromeIconPixmap must resolve no path (PERF-046).
+[[nodiscard]] std::uint64_t ChromeIconPathResolutionCount() noexcept;
+void ResetChromeIconPathResolutionCount() noexcept;
 
 }  // namespace cnote::ui

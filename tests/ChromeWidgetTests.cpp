@@ -239,6 +239,282 @@ void TestToolbarLayoutMatrix() {
     Check(gotTitle.zoomRect == wantTitle.zoomRect, "zoom rect matches LayoutQt measurement");
 }
 
+// Independent hit result from freshly built rects, in ControlAt's order and
+// with its enable filters.  Used to detect a stale or incomplete layout cache.
+cnote::ui::ToolbarControl ReferenceControlAt(const qt::ToolbarLayout& layout,
+    const qt::ToolbarTitleLayout& titleLayout, const QPointF& point, bool captionButtonsVisible,
+    bool canUndo, bool canRedo) {
+    const struct {
+        cnote::ui::ToolbarControl control;
+        const QRectF* rect;
+        bool enabled;
+    } entries[] = {
+        { cnote::ui::ToolbarControl::TitleMenu, &titleLayout.fileTitleRect, true },
+        { cnote::ui::ToolbarControl::Zoom, &titleLayout.zoomRect, true },
+        { cnote::ui::ToolbarControl::Minimize, &layout.minimizeRect, captionButtonsVisible },
+        { cnote::ui::ToolbarControl::Maximize, &layout.maximizeRect, captionButtonsVisible },
+        { cnote::ui::ToolbarControl::Close, &layout.closeRect, captionButtonsVisible },
+        { cnote::ui::ToolbarControl::Undo, &layout.undoRect, canUndo },
+        { cnote::ui::ToolbarControl::Redo, &layout.redoRect, canRedo },
+        { cnote::ui::ToolbarControl::SelectTool, &layout.selectToolRect, true },
+        { cnote::ui::ToolbarControl::MoveTool, &layout.moveToolRect, true },
+        { cnote::ui::ToolbarControl::TextTool, &layout.textToolRect, true },
+        { cnote::ui::ToolbarControl::LatexTool, &layout.latexToolRect, true },
+        { cnote::ui::ToolbarControl::DrawTool, &layout.drawToolRect, true },
+        { cnote::ui::ToolbarControl::PanTool, &layout.panToolRect, true },
+        { cnote::ui::ToolbarControl::EraseTool, &layout.eraseToolRect, true },
+        { cnote::ui::ToolbarControl::CurrentColor, &layout.currentColorRect, true },
+    };
+    for (const auto& entry : entries) {
+        if (!entry.enabled) {
+            continue;
+        }
+        const QRectF& rect = *entry.rect;
+        // Exclusive right/bottom edges, matching Win32 PtInRect and ControlAt.
+        if (point.x() >= rect.left() && point.x() < rect.right()
+            && point.y() >= rect.top() && point.y() < rect.bottom()) {
+            return entry.control;
+        }
+    }
+    return cnote::ui::ToolbarControl::None;
+}
+
+// PERF-040: the layout is built on demand and reused by hover and hit tests;
+// every real input change rebuilds it exactly once.
+void TestToolbarLayoutCacheCounters() {
+    cnote::ui::ToolbarWidget toolbar;
+    toolbar.SetSettings(BuildSettings());
+    toolbar.SetCaptionButtonsVisible(true);
+    toolbar.SetUndoRedoEnabled(true, true);
+    toolbar.resize(900, 34);
+
+    cnote::ui::ResetToolbarLayoutBuildCount();
+    const qt::ToolbarLayout first = toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 1, "the first layout query builds the layout once");
+    Check(toolbar.ComputeLayout().titleAreaRect == first.titleAreaRect, "a repeated query returns the same layout");
+    (void)toolbar.ComputeTitleLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 1, "the title layout is part of the same cache");
+
+    for (const cnote::ui::ToolbarControl control : { cnote::ui::ToolbarControl::DrawTool, cnote::ui::ToolbarControl::Close }) {
+        const QRectF rect = toolbar.ControlRect(control);
+        Check(toolbar.ControlAt(rect.center()) == control, "hit test finds a control through the cache");
+        toolbar.SetHoveredControl(toolbar.ControlAtHostPosition(
+            QPointF(toolbar.x() + rect.center().x(), toolbar.y() + rect.center().y())));
+        Check(toolbar.HoveredControl() == control, "host hover reaches the control through the cache");
+    }
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 1, "hover and hit tests build no layout");
+
+    // A setter only marks the cache stale; the next query rebuilds exactly once.
+    toolbar.SetTitle(QStringLiteral("another-title.cnote"));
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 1, "an input change does not eagerly rebuild the layout");
+    (void)toolbar.ComputeTitleLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 2, "a title change rebuilds the layout once");
+
+    toolbar.SetZoomLabel(QStringLiteral("1250%"));
+    (void)toolbar.ComputeTitleLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 3, "a zoom label change rebuilds the layout once");
+
+    toolbar.resize(901, 34);
+    (void)toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 4, "a resize rebuilds the layout once");
+
+    toolbar.SetMaximized(true);
+    toolbar.resize(901, static_cast<int>(std::lround(qt::ToolbarHeight(true))));
+    (void)toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 5, "a maximized-state change rebuilds the layout once");
+
+    toolbar.SetFrameThicknessX(8.0);
+    (void)toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 6, "a frame-inset change rebuilds the layout once");
+
+    cnote::settings::Settings resizedPalette = BuildSettings();
+    resizedPalette.palette.push_back(0xFF102030U);
+    toolbar.SetSettings(resizedPalette);
+    (void)toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 7, "a palette-size change rebuilds the layout once");
+
+    // State that only filters hits or paints, not the rects, keeps the cache.
+    toolbar.SetCaptionButtonsVisible(false);
+    toolbar.SetUndoRedoEnabled(false, false);
+    (void)toolbar.ComputeLayout();
+    Check(cnote::ui::ToolbarLayoutBuildCount() == 7, "hit filters and caption visibility keep the cached layout");
+}
+
+// PERF-040: the cached hit result must equal one derived from freshly built
+// rects at every point, including the exclusive right/bottom edges.
+void TestToolbarHitTestParity() {
+    cnote::ui::ToolbarWidget toolbar;
+    toolbar.SetSettings(BuildSettings());
+    toolbar.SetCaptionButtonsVisible(true);
+    toolbar.SetUndoRedoEnabled(true, true);
+
+    QString title = QStringLiteral("parity.cnote");
+    QString zoomLabel = QStringLiteral("100%");
+    qreal frameThicknessX = 0.0;
+    toolbar.SetTitle(title);
+    toolbar.SetZoomLabel(zoomLabel);
+
+    const auto verify = [&](const std::string& context, int expectedLayoutBuilds, bool captionButtonsVisible, bool canUndo, bool canRedo) {
+        const int width = toolbar.width();
+        const qreal height = qt::ToolbarHeight(toolbar.Maximized());
+        const qt::ToolbarLayout wantLayout = qt::BuildToolbarLayout(
+            QRectF(0.0, 0.0, static_cast<qreal>(width), height),
+            toolbar.Settings().palette.size(),
+            toolbar.Maximized(),
+            static_cast<int>(toolbar.ActiveTool()),
+            frameThicknessX);
+        const QFont font = cnote::ui::ChromeFont(15);
+        const qt::ToolbarTitleLayout wantTitle = qt::ResolveToolbarTitleLayoutWithWidths(
+            wantLayout,
+            qt::MeasureChromeTextWidth(font, title),
+            qt::MeasureChromeTextWidth(font, zoomLabel));
+
+        cnote::ui::ResetToolbarLayoutBuildCount();
+        int mismatches = 0;
+        const auto compare = [&](const QPointF& point) {
+            const cnote::ui::ToolbarControl got = toolbar.ControlAt(point);
+            const cnote::ui::ToolbarControl want = ReferenceControlAt(
+                wantLayout, wantTitle, point, captionButtonsVisible, canUndo, canRedo);
+            if (got != want) {
+                ++mismatches;
+            }
+        };
+        for (int y = -2; y <= static_cast<int>(height) + 2; ++y) {
+            for (int x = -2; x <= width + 2; x += 2) {
+                compare(QPointF(static_cast<qreal>(x), static_cast<qreal>(y)));
+            }
+        }
+        // Rect edges are fractional where they follow measured text, so probe
+        // each side explicitly to keep the exclusive right/bottom semantics.
+        const QRectF referenceRects[] = {
+            wantTitle.fileTitleRect, wantTitle.zoomRect, wantLayout.minimizeRect, wantLayout.maximizeRect,
+            wantLayout.closeRect, wantLayout.undoRect, wantLayout.redoRect, wantLayout.selectToolRect,
+            wantLayout.moveToolRect, wantLayout.textToolRect, wantLayout.latexToolRect, wantLayout.drawToolRect,
+            wantLayout.panToolRect, wantLayout.eraseToolRect, wantLayout.currentColorRect,
+        };
+        for (const QRectF& rect : referenceRects) {
+            if (!rect.isValid()) {
+                continue;
+            }
+            const qreal xs[] = {
+                rect.left() - 0.5, rect.left(), rect.left() + 0.5, rect.center().x(),
+                rect.right() - 0.5, rect.right(), rect.right() + 0.5,
+            };
+            const qreal ys[] = {
+                rect.top() - 0.5, rect.top(), rect.top() + 0.5, rect.center().y(),
+                rect.bottom() - 0.5, rect.bottom(), rect.bottom() + 0.5,
+            };
+            for (const qreal x : xs) {
+                for (const qreal y : ys) {
+                    compare(QPointF(x, y));
+                }
+            }
+        }
+        Check(mismatches == 0, "cached hit tests match freshly built rects (" + context + ")");
+        Check(cnote::ui::ToolbarLayoutBuildCount() == static_cast<std::uint64_t>(expectedLayoutBuilds),
+            "the hit-test sweep builds the layout only for changed inputs (" + context + ")");
+        Check(toolbar.ComputeLayout().titleAreaRect == wantLayout.titleAreaRect,
+            "cached layout matches freshly built layout (" + context + ")");
+        Check(toolbar.ComputeTitleLayout().zoomRect == wantTitle.zoomRect,
+            "cached title layout matches measured layout (" + context + ")");
+    };
+
+    toolbar.resize(700, 34);
+    verify("700", 1, true, true, true);
+
+    toolbar.resize(1400, 34);
+    verify("1400", 1, true, true, true);
+
+    title = QStringLiteral("a-much-longer-parity-file-name-with-extensions.cnote");
+    toolbar.SetTitle(title);
+    verify("long title", 1, true, true, true);
+
+    zoomLabel = QStringLiteral("1250%");
+    toolbar.SetZoomLabel(zoomLabel);
+    verify("wide zoom", 1, true, true, true);
+
+    frameThicknessX = 8.0;
+    toolbar.SetFrameThicknessX(frameThicknessX);
+    toolbar.SetMaximized(true);
+    toolbar.resize(900, static_cast<int>(std::lround(qt::ToolbarHeight(true))));
+    verify("maximized and framed", 1, true, true, true);
+
+    toolbar.SetCaptionButtonsVisible(false);
+    toolbar.SetUndoRedoEnabled(false, false);
+    verify("disabled controls", 0, false, false, false);
+
+    cnote::settings::Settings resizedPalette = BuildSettings();
+    resizedPalette.palette.pop_back();
+    toolbar.SetSettings(resizedPalette);
+    verify("smaller palette", 1, false, false, false);
+}
+
+// PERF-040: a hover change repaints only the controls whose fill changed, not
+// the whole band.  Checks the actual QPaintEvent region.
+void TestToolbarHoverRepaintsOnlyChangedControls() {
+    QWidget host;
+    host.resize(1200, 700);
+    auto* toolbar = new cnote::ui::ToolbarWidget(&host);
+    toolbar->SetSettings(BuildSettings());
+    toolbar->SetUndoRedoEnabled(true, true);
+    toolbar->SetCaptionButtonsVisible(true);
+    toolbar->resize(1200, 34);
+    host.show();
+    QApplication::processEvents();
+
+    PaintRegionWatcher watcher;
+    toolbar->installEventFilter(&watcher);
+
+    const QRect undoRect = toolbar->ControlRect(cnote::ui::ToolbarControl::Undo).toAlignedRect();
+    const QRect closeRect = toolbar->ControlRect(cnote::ui::ToolbarControl::Close).toAlignedRect();
+
+    watcher.lastRegion = QRect();
+    SendMouse(*toolbar, QEvent::MouseMove, undoRect.center(), Qt::NoButton, Qt::NoButton);
+    QApplication::processEvents();
+    Check(!watcher.lastRegion.isNull(), "entering a control repaints it");
+    const QRect entered = undoRect.adjusted(-2, -2, 2, 2);
+    Check(entered.contains(watcher.lastRegion), "entering a control repaints only that control");
+
+    watcher.lastRegion = QRect();
+    SendMouse(*toolbar, QEvent::MouseMove, closeRect.center(), Qt::NoButton, Qt::NoButton);
+    QApplication::processEvents();
+    Check(!watcher.lastRegion.isNull(), "leaving one control for another repaints");
+    const QRect moved = entered.united(closeRect.adjusted(-2, -2, 2, 2));
+    Check(moved.contains(watcher.lastRegion), "a hover move repaints only the old and new controls");
+    Check(watcher.lastRegion.width() < toolbar->width(), "a hover move does not repaint the whole band");
+
+    watcher.lastRegion = QRect();
+    toolbar->SetPressedControl(cnote::ui::ToolbarControl::Minimize);
+    QApplication::processEvents();
+    Check(!watcher.lastRegion.isNull(), "pressing a caption button repaints it");
+    Check(toolbar->ControlRect(cnote::ui::ToolbarControl::Minimize).toAlignedRect().adjusted(-2, -2, 2, 2)
+            .contains(watcher.lastRegion),
+        "pressing a caption button repaints only that button");
+
+    toolbar->removeEventFilter(&watcher);
+}
+
+// PERF-046: a cached icon returns without resolving the resource path.
+void TestIconCacheSkipsPathResolution() {
+    const QString name = QStringLiteral("draw.svg");
+    const QSize size(27, 27);
+    const QColor tint(1, 2, 3, 4);
+    const QPixmap warm = cnote::ui::ChromeIconPixmap(name, size, tint, 1.0);
+    Check(!warm.isNull(), "the icon cache fixture renders");
+    if (warm.isNull()) {
+        return;
+    }
+
+    cnote::ui::ResetChromeIconPathResolutionCount();
+    const QPixmap hit = cnote::ui::ChromeIconPixmap(name, size, tint, 1.0);
+    Check(!hit.isNull() && hit.cacheKey() == warm.cacheKey(), "a cached icon returns the identical pixmap");
+    Check(cnote::ui::ChromeIconPathResolutionCount() == 0, "a cached icon resolves no path");
+
+    const QPixmap miss = cnote::ui::ChromeIconPixmap(name, size, QColor(9, 8, 7), 1.0);
+    Check(!miss.isNull(), "a different tint renders");
+    Check(cnote::ui::ChromeIconPathResolutionCount() == 1, "a new icon key resolves its path exactly once");
+}
+
 void TestToolbarIntentsAndHover() {
     QWidget host;
     host.resize(1400, 900);
@@ -1884,6 +2160,10 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName(QStringLiteral("cnote_chrome_tests"));
 
     TestToolbarLayoutMatrix();
+    TestToolbarLayoutCacheCounters();
+    TestToolbarHitTestParity();
+    TestToolbarHoverRepaintsOnlyChangedControls();
+    TestIconCacheSkipsPathResolution();
     TestToolbarIntentsAndHover();
     TestUnchangedToolbarStateDoesNotRepaint();
     TestPaletteWheelIntents();

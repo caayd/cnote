@@ -122,6 +122,13 @@ void TestNonClientArea(const NativeWindow& native) {
         "WM_NCACTIVATE is answered without drawing a frame");
 }
 
+void TestHitTestResolvesOnce(const NativeWindow& native) {
+    cnote::ui::ResetToolbarHitTestCount();
+    (void)native.HitTestClient(native.ControlCenter(cnote::ui::ToolbarControl::Close));
+    Check(cnote::ui::ToolbarHitTestCount() == 1,
+        "one WM_NCHITTEST resolves the toolbar hit exactly once");
+}
+
 void TestHitCodes(const NativeWindow& native) {
     using cnote::ui::ToolbarControl;
     Check(native.HitTestClient(native.ControlCenter(ToolbarControl::Close)) == HTCLOSE, "close button -> HTCLOSE");
@@ -347,6 +354,7 @@ int main(int argc, char** argv) {
     };
     withWindow([](const NativeWindow& native) {
         TestNonClientArea(native);
+        TestHitTestResolvesOnce(native);
         TestHitCodes(native);
         TestBackdrop(native, cnote::settings::CanvasBackdrop::Solid);
         TestCaptionButtonCycle(native);

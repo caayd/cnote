@@ -250,7 +250,29 @@ float SnapQuickSizeValue(float size, float sliderMax, const std::vector<float>& 
     return SnapBrushSize(clamped);
 }
 
+// Cache diagnostics (ToolbarLayoutBuildCount / ToolbarHitTestCount): a hover
+// must not rebuild the layout, and one native hit-test message must resolve one
+// point.
+std::uint64_t g_toolbarLayoutBuildCount = 0;
+std::uint64_t g_toolbarHitTestCount = 0;
+
 }  // namespace
+
+std::uint64_t ToolbarLayoutBuildCount() noexcept {
+    return g_toolbarLayoutBuildCount;
+}
+
+void ResetToolbarLayoutBuildCount() noexcept {
+    g_toolbarLayoutBuildCount = 0;
+}
+
+std::uint64_t ToolbarHitTestCount() noexcept {
+    return g_toolbarHitTestCount;
+}
+
+void ResetToolbarHitTestCount() noexcept {
+    g_toolbarHitTestCount = 0;
+}
 
 // ---------------------------------------------------------------------------
 // Quick-size brush popup (App::PaintQuickSizePopup / HandleQuickSizePopupClick)
@@ -1624,55 +1646,106 @@ void ToolbarWidget::SetTextFormatState(const std::optional<PageTextStyle>& style
     update();
 }
 
+const ToolbarWidget::LayoutCache& ToolbarWidget::CachedLayout() const {
+    const QSize widgetSize = size();
+    const qreal dpr = devicePixelRatioF();
+    const QFont font = ChromeFont(15);
+    if (layoutCache_.has_value()) {
+        const LayoutCache& cached = *layoutCache_;
+        if (cached.size == widgetSize
+            && qFuzzyCompare(cached.devicePixelRatio + 1.0, dpr + 1.0)
+            && cached.font == font
+            && cached.title == title_
+            && cached.zoomLabel == zoomLabel_
+            && cached.maximized == maximized_
+            && qFuzzyCompare(cached.frameThicknessX + 1.0, frameThicknessX_ + 1.0)
+            && cached.paletteSize == settings_.palette.size()
+            && cached.activeTool == static_cast<int>(activeTool_)) {
+            return cached;
+        }
+    }
+
+    LayoutCache fresh;
+    fresh.size = widgetSize;
+    fresh.devicePixelRatio = dpr;
+    fresh.font = font;
+    fresh.title = title_;
+    fresh.zoomLabel = zoomLabel_;
+    fresh.maximized = maximized_;
+    fresh.frameThicknessX = frameThicknessX_;
+    fresh.paletteSize = settings_.palette.size();
+    fresh.activeTool = static_cast<int>(activeTool_);
+    fresh.layout = qt::BuildToolbarLayout(
+        QRectF(0.0, 0.0, static_cast<qreal>(widgetSize.width()), qt::ToolbarHeight(maximized_)),
+        settings_.palette.size(),
+        maximized_,
+        static_cast<int>(activeTool_),
+        frameThicknessX_);
+    fresh.titleLayout = qt::ResolveToolbarTitleLayout(fresh.layout, font, title_, zoomLabel_);
+    ++g_toolbarLayoutBuildCount;
+    layoutCache_ = std::move(fresh);
+    return *layoutCache_;
+}
+
 appui::qt::ToolbarLayout ToolbarWidget::ComputeLayout() const {
-    const QRectF clientRect(0.0, 0.0, static_cast<qreal>(width()), static_cast<qreal>(qt::ToolbarHeight(maximized_)));
-    return qt::BuildToolbarLayout(clientRect, settings_.palette.size(), maximized_, static_cast<int>(activeTool_), frameThicknessX_);
+    return CachedLayout().layout;
 }
 
 appui::qt::ToolbarTitleLayout ToolbarWidget::ComputeTitleLayout() const {
-    return qt::ResolveToolbarTitleLayout(ComputeLayout(), ChromeFont(15), title_, zoomLabel_);
+    return CachedLayout().titleLayout;
 }
 
-QRectF ToolbarWidget::ControlRect(ToolbarControl control) const {
-    const qt::ToolbarLayout layout = ComputeLayout();
+QRectF ToolbarWidget::ControlRectIn(const LayoutCache& cache, ToolbarControl control) {
     switch (control) {
     case ToolbarControl::TitleMenu:
-        return ComputeTitleLayout().fileTitleRect;
+        return cache.titleLayout.fileTitleRect;
     case ToolbarControl::Zoom:
-        return ComputeTitleLayout().zoomRect;
+        return cache.titleLayout.zoomRect;
     case ToolbarControl::Minimize:
-        return layout.minimizeRect;
+        return cache.layout.minimizeRect;
     case ToolbarControl::Maximize:
-        return layout.maximizeRect;
+        return cache.layout.maximizeRect;
     case ToolbarControl::Close:
-        return layout.closeRect;
+        return cache.layout.closeRect;
     case ToolbarControl::Undo:
-        return layout.undoRect;
+        return cache.layout.undoRect;
     case ToolbarControl::Redo:
-        return layout.redoRect;
+        return cache.layout.redoRect;
     case ToolbarControl::SelectTool:
-        return layout.selectToolRect;
+        return cache.layout.selectToolRect;
     case ToolbarControl::MoveTool:
-        return layout.moveToolRect;
+        return cache.layout.moveToolRect;
     case ToolbarControl::TextTool:
-        return layout.textToolRect;
+        return cache.layout.textToolRect;
     case ToolbarControl::LatexTool:
-        return layout.latexToolRect;
+        return cache.layout.latexToolRect;
     case ToolbarControl::DrawTool:
-        return layout.drawToolRect;
+        return cache.layout.drawToolRect;
     case ToolbarControl::PanTool:
-        return layout.panToolRect;
+        return cache.layout.panToolRect;
     case ToolbarControl::EraseTool:
-        return layout.eraseToolRect;
+        return cache.layout.eraseToolRect;
     case ToolbarControl::CurrentColor:
-        return layout.currentColorRect;
+        return cache.layout.currentColorRect;
     case ToolbarControl::None:
         break;
     }
     return {};
 }
 
+QRectF ToolbarWidget::ControlRect(ToolbarControl control) const {
+    return ControlRectIn(CachedLayout(), control);
+}
+
 ToolbarControl ToolbarWidget::ControlAt(const QPointF& widgetPosition) const {
+    // Every control rect lies inside the band, so a position outside it cannot
+    // hit and does not need the cached layout at all.
+    if (widgetPosition.y() < 0.0 || widgetPosition.y() >= qt::ToolbarHeight(maximized_)) {
+        return ToolbarControl::None;
+    }
+    ++g_toolbarHitTestCount;
+    const LayoutCache& cache = CachedLayout();
+
     static constexpr ToolbarControl kControls[] = {
         ToolbarControl::TitleMenu,
         ToolbarControl::Zoom,
@@ -1700,7 +1773,7 @@ ToolbarControl ToolbarWidget::ControlAt(const QPointF& widgetPosition) const {
         if (control == ToolbarControl::Redo && !canRedo_) {
             continue;
         }
-        if (ContainsPoint(ControlRect(control), widgetPosition)) {
+        if (ContainsPoint(ControlRectIn(cache, control), widgetPosition)) {
             return control;
         }
     }
@@ -1711,22 +1784,37 @@ ToolbarControl ToolbarWidget::ControlAtHostPosition(const QPointF& hostPosition)
     return ControlAt(hostPosition - QPointF(x(), y()));
 }
 
-void ToolbarWidget::UpdateHoverAtHostPosition(const QPointF& hostPosition) {
-    const QPointF widgetPosition = hostPosition - QPointF(x(), y());
-    const bool insideBand = widgetPosition.y() >= 0.0 && widgetPosition.y() < qt::ToolbarHeight(maximized_);
-    const ToolbarControl control = insideBand ? ControlAt(widgetPosition) : ToolbarControl::None;
-    if (control != hovered_) {
-        hovered_ = control;
-        update();
+void ToolbarWidget::SetHoveredControl(ToolbarControl control) {
+    if (hovered_ == control) {
+        return;
     }
+    const ToolbarControl previous = hovered_;
+    hovered_ = control;
+    UpdateControlRepaint(previous);
+    UpdateControlRepaint(control);
+}
+
+void ToolbarWidget::UpdateControlRepaint(ToolbarControl control) {
+    if (control == ToolbarControl::None) {
+        return;
+    }
+    const QRectF rect = ControlRect(control);
+    if (!rect.isValid()) {
+        return;
+    }
+    // The hover fill is drawn one pixel inside the control rect and the caption
+    // glyphs antialias to its edge; pad the update, not the fill.
+    update(rect.toAlignedRect().adjusted(-2, -2, 2, 2));
 }
 
 void ToolbarWidget::SetPressedControl(ToolbarControl control) {
     if (pressed_ == control) {
         return;
     }
+    const ToolbarControl previous = pressed_;
     pressed_ = control;
-    update();
+    UpdateControlRepaint(previous);
+    UpdateControlRepaint(control);
 }
 
 std::optional<settings::Tool> ToolbarWidget::ToolForControl(ToolbarControl control) {
@@ -2161,11 +2249,7 @@ void ToolbarWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void ToolbarWidget::mouseMoveEvent(QMouseEvent* event) {
-    const ToolbarControl control = ControlAt(event->position());
-    if (control != hovered_) {
-        hovered_ = control;
-        update();
-    }
+    SetHoveredControl(ControlAt(event->position()));
 }
 
 void ToolbarWidget::mouseReleaseEvent(QMouseEvent* event) {
@@ -2185,14 +2269,8 @@ void ToolbarWidget::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void ToolbarWidget::leaveEvent(QEvent* event) {
-    if (hovered_ != ToolbarControl::None) {
-        hovered_ = ToolbarControl::None;
-        update();
-    }
-    if (pressed_ != ToolbarControl::None) {
-        pressed_ = ToolbarControl::None;
-        update();
-    }
+    SetHoveredControl(ToolbarControl::None);
+    SetPressedControl(ToolbarControl::None);
     QWidget::leaveEvent(event);
 }
 
