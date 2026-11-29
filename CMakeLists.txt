@@ -422,6 +422,17 @@ target_compile_options(cnote_selection_clipboard_tests PRIVATE
 )
 target_link_libraries(cnote_selection_clipboard_tests PRIVATE cnote_services)
 add_test(NAME selection_clipboard_qt COMMAND cnote_selection_clipboard_tests)
+# Deterministic half of the clipboard contract: pinned CTSB bytes, bounded
+# decode reservations and BGRA/ARGB conversion parity.  No OS clipboard access,
+# so it runs on every host even when the desktop clipboard is busy.
+add_executable(cnote_selection_clipboard_codec_tests tests/SelectionClipboardCodecTests.cpp)
+target_compile_options(cnote_selection_clipboard_codec_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
+)
+target_link_libraries(cnote_selection_clipboard_codec_tests PRIVATE cnote_services)
+add_test(NAME selection_clipboard_codec COMMAND cnote_selection_clipboard_codec_tests)
+set_tests_properties(selection_clipboard_codec PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 # The Windows bridge evidence needs the real (non-offscreen) platform; the
 # other platforms run this service test on the offscreen platform like the
 # rest of the Qt suite.
@@ -1150,6 +1161,7 @@ if(WIN32)
         cnote_pdf_text_tests
         cnote_settings_tests
         cnote_selection_clipboard_tests
+        cnote_selection_clipboard_codec_tests
         cnote_layout_parity_tests
         cnote_settings_dialog_tests
         cnote_new_page_dialog_tests

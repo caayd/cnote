@@ -1,5 +1,6 @@
 #include "document/SelectionClipboardCodec.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -8,6 +9,33 @@ namespace cnote {
 namespace {
 
 constexpr std::uint32_t kStrokeFlagDotted = 1U << 0U;
+
+// Exact CTSB byte count, so the writer allocates once instead of growing
+// through log2(size) reallocations.  The encoder below must append exactly this
+// many bytes; a mismatch only costs a reallocation, never a wrong payload.
+std::size_t EncodedSelectionSize(const SelectionClipboardData& data) {
+    std::size_t size = 4U + 3U * 4U + 4U * 4U;  // magic, object counts, bounds
+    for (const Stroke& stroke : data.strokes) {
+        size += 4U + 4U + 4U + 4U + 8U + 4U;  // style, flags, smoothing, sampling, point count
+        size += stroke.points.size() * 8U;
+        size += 4U + stroke.pressures.size() * 4U;
+    }
+    for (const PageText& text : data.texts) {
+        size += 6U * 4U + 4U + 4U + 4U;  // placement, colour, flags, content length
+        size += text.content.size() * 2U;
+        size += 4U + text.styleSpans.size() * 20U;
+    }
+    for (const PageImage& image : data.images) {
+        size += 5U * 4U + 4U * 4U;  // placement, pixel dimensions, stride, payload length
+        size += image.pixels.size();
+    }
+    size += 4U;  // latex count
+    for (const PageLatex& latex : data.latexes) {
+        size += 4U * 4U + 4U + 4U;  // placement, colour, content length
+        size += latex.content.size() * 2U;
+    }
+    return size;
+}
 
 void AppendBytes(std::vector<std::uint8_t>& output, const void* data, std::size_t size) {
     const auto* begin = static_cast<const std::uint8_t*>(data);
@@ -92,6 +120,7 @@ struct ByteReader {
 
 std::vector<std::uint8_t> EncodeSelectionClipboard(const SelectionClipboardData& data) {
     std::vector<std::uint8_t> bytes;
+    bytes.reserve(EncodedSelectionSize(data));
     // CTSB ("CTS11"): CTS9 plus each stroke's StrokeSampling (CTSA) and its
     // pen pressures (count 0 or the point count, after the points).
     const char magic[] = { 'C', 'T', 'S', 'B' };
@@ -241,10 +270,22 @@ std::optional<SelectionClipboardData> DecodeSelectionClipboard(std::span<const s
     headerOk = headerOk && reader.ReadUint32(imageCount)
         && reader.ReadFloat(data.minX) && reader.ReadFloat(data.minY)
         && reader.ReadFloat(data.maxX) && reader.ReadFloat(data.maxY);
-    if (!headerOk
-        || strokeCount > reader.bytes.size()
-        || textCount > reader.bytes.size()
-        || imageCount > reader.bytes.size()) {
+    const std::size_t minStrokeRecord = 8U + 4U  // colour, width, point count
+        + (hasStrokeFlags ? 4U : 0U) + (hasStrokeSmoothing ? 4U : 0U)
+        + (hasStrokeSampling ? 8U : 0U) + (hasStrokePressure ? 4U : 0U);
+    const std::size_t minTextRecord = 8U + 4U + 4U  // x/y, fontSize, colour
+        + (hasTextWidth ? 4U : 0U) + (hasTextHeight ? 4U : 0U)
+        + (hasObjectRotation ? 4U : 0U) + (hasTextFlags ? 4U : 0U)
+        + 4U  // content length
+        + (hasStyleSpansAndLatex ? 4U : 0U);
+    const std::size_t minImageRecord = 5U * 4U + 4U * 4U;
+    // A declared count can only describe records that fit in the bytes left;
+    // reject counts beyond that capacity so a corrupt header cannot make the
+    // decoder reserve storage for records the payload cannot hold.
+    const std::size_t strokeCapacity = reader.Remaining() / minStrokeRecord;
+    const std::size_t textCapacity = reader.Remaining() / minTextRecord;
+    const std::size_t imageCapacity = reader.Remaining() / minImageRecord;
+    if (!headerOk || strokeCount > strokeCapacity || textCount > textCapacity || imageCount > imageCapacity) {
         return std::nullopt;
     }
 
@@ -382,8 +423,9 @@ std::optional<SelectionClipboardData> DecodeSelectionClipboard(std::span<const s
 
     if (ok && hasStyleSpansAndLatex && reader.Remaining() >= sizeof(std::uint32_t)) {
         std::uint32_t latexCount = 0;
+        const std::size_t minLatexRecord = 20U + (hasObjectRotation ? 4U : 0U);
         ok = reader.ReadUint32(latexCount);
-        if (ok && latexCount > reader.Remaining() / 16U) {
+        if (ok && latexCount > reader.Remaining() / minLatexRecord) {
             ok = false;
         }
         if (ok) {

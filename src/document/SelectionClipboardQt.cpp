@@ -1,7 +1,9 @@
 #include "document/SelectionClipboardQt.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <utility>
@@ -15,6 +17,11 @@
 namespace cnote::clipboard {
 
 namespace {
+
+// QImage::Format_ARGB32 is a 32-bit 0xAARRGGBB word, so little-endian memory
+// holds it as BGRA - exactly the model's byte order.  Big-endian hosts need the
+// per-channel swizzle for both conversions.
+constexpr bool kNativeArgb32IsBgra = std::endian::native == std::endian::little;
 
 bool HasObjects(const SelectionClipboardData& data) {
     return !data.strokes.empty() || !data.texts.empty() || !data.images.empty() || !data.latexes.empty();
@@ -47,7 +54,7 @@ StructuredResult ReadStructured(const QMimeData& mime) {
         if (!decoded.has_value() || !HasObjects(*decoded)) {
             return { StructuredState::Invalid, {} };
         }
-        return { StructuredState::Valid, *decoded };
+        return { StructuredState::Valid, std::move(*decoded) };
     }
     return {};
 }
@@ -123,13 +130,13 @@ ClipboardContent Read() {
         return content;
     }
 
-    const StructuredResult structured = ReadStructured(*mime);
+    StructuredResult structured = ReadStructured(*mime);
     if (structured.state == StructuredState::Invalid) {
         return content;
     }
     if (structured.state == StructuredState::Valid) {
         content.kind = ClipboardKind::Selection;
-        content.selection = structured.data;
+        content.selection = std::move(structured.data);
         return content;
     }
 
@@ -158,30 +165,38 @@ QImage QImageFromPageImage(const PageImage& source) {
     if (source.pixelWidth <= 0 || source.pixelHeight <= 0 || source.pixels.empty()) {
         return {};
     }
-    const int rowBytes = source.pixelWidth * 4;
-    const int stride = source.stride > 0 ? source.stride : rowBytes;
+    const std::size_t rowBytes = static_cast<std::size_t>(source.pixelWidth) * 4U;
+    const std::size_t stride =
+        source.stride > 0 ? static_cast<std::size_t>(source.stride) : rowBytes;
     if (stride < rowBytes) {
         return {};
     }
     const std::size_t required =
-        static_cast<std::size_t>(stride) * static_cast<std::size_t>(source.pixelHeight - 1)
-        + static_cast<std::size_t>(rowBytes);
+        stride * static_cast<std::size_t>(source.pixelHeight - 1) + rowBytes;
     if (source.pixels.size() < required) {
         return {};
     }
 
     QImage image(source.pixelWidth, source.pixelHeight, QImage::Format_ARGB32);
-    if (image.isNull()) {
+    if (image.isNull() || image.format() != QImage::Format_ARGB32
+        || image.bytesPerLine() < static_cast<qsizetype>(rowBytes)) {
         return {};
     }
     for (int y = 0; y < source.pixelHeight; ++y) {
         const std::uint8_t* sourceRow =
-            source.pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
-        auto* destinationRow = reinterpret_cast<QRgb*>(image.scanLine(y));
-        for (int x = 0; x < source.pixelWidth; ++x) {
-            const std::uint8_t* pixel = sourceRow + static_cast<std::size_t>(x) * 4U;
-            // Stored order is BGRA; QImage::Format_ARGB32 keeps straight alpha.
-            destinationRow[x] = qRgba(pixel[2], pixel[1], pixel[0], pixel[3]);
+            source.pixels.data() + static_cast<std::size_t>(y) * stride;
+        auto* destinationRow = image.scanLine(y);
+        if constexpr (kNativeArgb32IsBgra) {
+            // ARGB32's in-memory bytes are already the model's BGRA order; copy
+            // the row and skip the per-channel swizzle.
+            std::memcpy(destinationRow, sourceRow, rowBytes);
+        } else {
+            auto* pixels = reinterpret_cast<QRgb*>(destinationRow);
+            for (int x = 0; x < source.pixelWidth; ++x) {
+                const std::uint8_t* pixel = sourceRow + static_cast<std::size_t>(x) * 4U;
+                // Stored order is BGRA; QImage::Format_ARGB32 keeps straight alpha.
+                pixels[x] = qRgba(pixel[2], pixel[1], pixel[0], pixel[3]);
+            }
         }
     }
     return image;
@@ -193,25 +208,34 @@ PageImage PageImageFromQImage(const QImage& source) {
         return image;
     }
     const QImage converted = source.convertToFormat(QImage::Format_ARGB32);
-    if (converted.isNull()) {
+    if (converted.isNull() || converted.format() != QImage::Format_ARGB32) {
         return image;
     }
 
-    image.pixelWidth = converted.width();
-    image.pixelHeight = converted.height();
-    image.stride = converted.width() * 4;
-    std::vector<std::uint8_t> pixels(
-        static_cast<std::size_t>(image.stride) * static_cast<std::size_t>(image.pixelHeight));
-    for (int y = 0; y < image.pixelHeight; ++y) {
-        const auto* sourceRow = reinterpret_cast<const QRgb*>(converted.constScanLine(y));
-        std::uint8_t* destinationRow =
-            pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride);
-        for (int x = 0; x < image.pixelWidth; ++x) {
-            std::uint8_t* pixel = destinationRow + static_cast<std::size_t>(x) * 4U;
-            pixel[0] = static_cast<std::uint8_t>(qBlue(sourceRow[x]));
-            pixel[1] = static_cast<std::uint8_t>(qGreen(sourceRow[x]));
-            pixel[2] = static_cast<std::uint8_t>(qRed(sourceRow[x]));
-            pixel[3] = static_cast<std::uint8_t>(qAlpha(sourceRow[x]));
+    const int width = converted.width();
+    const int height = converted.height();
+    const std::size_t rowBytes = static_cast<std::size_t>(width) * 4U;
+    if (converted.bytesPerLine() < static_cast<qsizetype>(rowBytes)) {
+        return image;
+    }
+    image.pixelWidth = width;
+    image.pixelHeight = height;
+    image.stride = static_cast<int>(rowBytes);
+    std::vector<std::uint8_t> pixels(rowBytes * static_cast<std::size_t>(height));
+    for (int y = 0; y < height; ++y) {
+        const auto* sourceRow = converted.constScanLine(y);
+        std::uint8_t* destinationRow = pixels.data() + static_cast<std::size_t>(y) * rowBytes;
+        if constexpr (kNativeArgb32IsBgra) {
+            std::memcpy(destinationRow, sourceRow, rowBytes);
+        } else {
+            const auto* sourcePixels = reinterpret_cast<const QRgb*>(sourceRow);
+            for (int x = 0; x < width; ++x) {
+                std::uint8_t* pixel = destinationRow + static_cast<std::size_t>(x) * 4U;
+                pixel[0] = static_cast<std::uint8_t>(qBlue(sourcePixels[x]));
+                pixel[1] = static_cast<std::uint8_t>(qGreen(sourcePixels[x]));
+                pixel[2] = static_cast<std::uint8_t>(qRed(sourcePixels[x]));
+                pixel[3] = static_cast<std::uint8_t>(qAlpha(sourcePixels[x]));
+            }
         }
     }
     image.pixels = PixelBuffer(std::move(pixels));
