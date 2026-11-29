@@ -112,9 +112,10 @@ public:
         const std::shared_ptr<ProjectSession>& session,
         std::chrono::steady_clock::duration age);
 
-    // Same-file lookup rule: filesystem equivalence for existing paths, then
-    // normalized absolute paths; Windows-only case-insensitive fallback, exact
-    // spelling on POSIX.
+    // Same-file lookup rule: normalized absolute paths first (Windows compares
+    // case-insensitively), then filesystem equivalence for aliases (symlinks,
+    // 8.3 names, case variants on a case-insensitive filesystem).  Exact
+    // spellings therefore perform no filesystem equivalence check.
     [[nodiscard]] static bool PathsReferToSameFile(const std::filesystem::path& a, const std::filesystem::path& b);
     [[nodiscard]] static bool HasCnoteExtension(const std::filesystem::path& path);
     [[nodiscard]] static bool HasPdfExtension(const std::filesystem::path& path);
@@ -172,5 +173,11 @@ private:
     unsigned int autoSaveIntervalSeconds_ = 60U;
     std::vector<Page> clipboardPages_;
 };
+
+// Test/diagnostic counter: std::filesystem::equivalent checks performed by
+// PathsReferToSameFile and FindOpenSession.  A lookup whose spelling already
+// matches after normalization performs none; aliases still pay for one.
+[[nodiscard]] std::size_t PathEquivalenceCheckCount() noexcept;
+void ResetPathEquivalenceCheckCount() noexcept;
 
 }  // namespace cnote

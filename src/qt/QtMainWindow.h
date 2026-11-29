@@ -85,6 +85,11 @@ public:
     // Test instrumentation: completed chrome geometry passes
     // (UpdateChromeGeometry), one per geometry notification.
     [[nodiscard]] std::uint64_t ChromeGeometryPassCount() const { return chromeGeometryPasses_; }
+    // Test instrumentation: settings writes and recent-menu rebuilds caused by
+    // RecordRecentPath.  Reopening the file already at the head of the list
+    // performs neither (PERF-064).
+    [[nodiscard]] std::uint64_t RecentSettingsWriteCount() const { return recentSettingsWrites_; }
+    [[nodiscard]] std::uint64_t RecentMenuRebuildCount() const { return recentMenuRebuilds_; }
 
 public slots:
     void OpenFileDialog();
@@ -256,6 +261,8 @@ private:
     QVBoxLayout* contentLayout_ = nullptr;
     int reservedTop_ = -1;
     std::uint64_t chromeGeometryPasses_ = 0;
+    std::uint64_t recentSettingsWrites_ = 0;
+    std::uint64_t recentMenuRebuilds_ = 0;
     QAction* saveAction_ = nullptr;
     QAction* exportAction_ = nullptr;
     QAction* newAction_ = nullptr;

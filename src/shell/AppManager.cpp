@@ -12,6 +12,58 @@ namespace cnote {
 
 namespace {
 
+std::size_t g_pathEquivalenceChecks = 0;
+
+// Calls std::filesystem::equivalent and records the filesystem probe for the
+// diagnostics below.
+bool Equivalent(const std::filesystem::path& a, const std::filesystem::path& b) {
+    ++g_pathEquivalenceChecks;
+    std::error_code error;
+    return std::filesystem::equivalent(a, b, error) && !error;
+}
+
+// Absolute path with `.`/`..` removed, without resolving symlinks.  False when
+// the current directory cannot be read.
+bool NormalizeAbsolute(const std::filesystem::path& path, std::filesystem::path& normalized) {
+    std::error_code error;
+    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+    if (error) {
+        return false;
+    }
+    normalized = absolute.lexically_normal();
+    return true;
+}
+
+// Same spelling after normalization: Windows folds case, every other platform
+// compares exactly.
+bool NormalizedPathsEqual(const std::filesystem::path& a, const std::filesystem::path& b) {
+#ifdef _WIN32
+    const std::wstring left = a.native();
+    const std::wstring right = b.native();
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (std::towlower(left[index]) != std::towlower(right[index])) {
+            return false;
+        }
+    }
+    return true;
+#else
+    return a == b;
+#endif
+}
+
+// Whether `other` names the already-normalized `normalized`: cheap spelling
+// equality first, filesystem equivalence only for an alias.
+bool SameFileAsNormalized(const std::filesystem::path& normalized, const std::filesystem::path& other) {
+    std::filesystem::path otherNormalized;
+    if (NormalizeAbsolute(other, otherNormalized) && NormalizedPathsEqual(normalized, otherNormalized)) {
+        return true;
+    }
+    return Equivalent(normalized, other);
+}
+
 // How soon an overdue deadline is re-checked while a view is mid-interaction.
 // The maximum dirty age has already elapsed; waiting a full interval would
 // postpone the write long after the interaction ends.
@@ -131,6 +183,10 @@ std::shared_ptr<ProjectSession> AppManager::FindOpenSession(const std::filesyste
     if (path.empty()) {
         return {};
     }
+    // Normalize the lookup once: a session saved at the same spelling matches
+    // without any filesystem probe, and only aliases pay for equivalence.
+    std::filesystem::path normalized;
+    const bool lookupNormalized = NormalizeAbsolute(path, normalized);
     for (const Entry& entry : entries_) {
         if (entry.owner.isNull()) {
             continue;
@@ -139,7 +195,7 @@ std::shared_ptr<ProjectSession> AppManager::FindOpenSession(const std::filesyste
         if (existing.empty()) {
             continue;
         }
-        if (PathsReferToSameFile(path, existing)) {
+        if (lookupNormalized ? SameFileAsNormalized(normalized, existing) : Equivalent(path, existing)) {
             return entry.session;
         }
     }
@@ -510,34 +566,19 @@ bool AppManager::PathsReferToSameFile(const std::filesystem::path& a, const std:
     if (a.empty() || b.empty()) {
         return false;
     }
-    std::error_code error;
-    if (std::filesystem::equivalent(a, b, error) && !error) {
-        return true;
+    std::filesystem::path normalizedA;
+    if (!NormalizeAbsolute(a, normalizedA)) {
+        return Equivalent(a, b);
     }
-    error.clear();
-    const std::filesystem::path normalizedA = std::filesystem::absolute(a, error).lexically_normal();
-    if (error) {
-        return false;
-    }
-    const std::filesystem::path normalizedB = std::filesystem::absolute(b, error).lexically_normal();
-    if (error) {
-        return false;
-    }
-#ifdef _WIN32
-    const std::wstring left = normalizedA.native();
-    const std::wstring right = normalizedB.native();
-    if (left.size() != right.size()) {
-        return false;
-    }
-    for (std::size_t index = 0; index < left.size(); ++index) {
-        if (std::towlower(left[index]) != std::towlower(right[index])) {
-            return false;
-        }
-    }
-    return true;
-#else
-    return normalizedA == normalizedB;
-#endif
+    return SameFileAsNormalized(normalizedA, b);
+}
+
+std::size_t PathEquivalenceCheckCount() noexcept {
+    return g_pathEquivalenceChecks;
+}
+
+void ResetPathEquivalenceCheckCount() noexcept {
+    g_pathEquivalenceChecks = 0;
 }
 
 bool AppManager::HasCnoteExtension(const std::filesystem::path& path) {

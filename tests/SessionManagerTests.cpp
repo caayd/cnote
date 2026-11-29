@@ -244,16 +244,25 @@ int main(int argc, char** argv) {
     auto lookupSession = MakeSession(projectPath);
     StubView lookupView;
     manager.RegisterView(&lookupView, &lookupView, lookupSession);
+    cnote::ResetPathEquivalenceCheckCount();
     Check(manager.FindOpenSession(projectPath) == lookupSession, "same path joins the session");
+    Check(cnote::PathEquivalenceCheckCount() == 0U,
+        "an exact spelling joins without a filesystem equivalence check");
+    cnote::ResetPathEquivalenceCheckCount();
     Check(manager.FindOpenSession(scratch / "." / "project.cnote") == lookupSession,
         "normalized absolute path joins the session");
+    Check(cnote::PathEquivalenceCheckCount() == 0U,
+        "a normalized spelling joins without a filesystem equivalence check");
 #ifdef _WIN32
     std::wstring upper = projectPath.native();
     for (wchar_t& character : upper) {
         character = static_cast<wchar_t>(std::towupper(character));
     }
+    cnote::ResetPathEquivalenceCheckCount();
     Check(manager.FindOpenSession(std::filesystem::path(upper)) == lookupSession,
         "Windows case-variant path joins the session");
+    Check(cnote::PathEquivalenceCheckCount() == 0U,
+        "a Windows case variant joins by spelling without a filesystem equivalence check");
 #else
     // POSIX compares exact spelling, but a case variant is still the same file
     // on a case-insensitive filesystem (the macOS default), which joins through
@@ -263,8 +272,11 @@ int main(int argc, char** argv) {
     Check((manager.FindOpenSession(scratch / "PROJECT.cnote") == lookupSession) == caseInsensitiveFs,
         "a case-variant path joins the session only when it is the same file");
 #endif
+    cnote::ResetPathEquivalenceCheckCount();
     Check(manager.FindOpenSession(scratch / "other.cnote") == std::shared_ptr<cnote::ProjectSession> {},
         "a different path does not join the session");
+    Check(cnote::PathEquivalenceCheckCount() == 1U,
+        "an unmatched spelling still checks filesystem equivalence for aliases");
 
     // --- extension case-insensitivity ---------------------------------------
     Check(cnote::AppManager::HasCnoteExtension("Note.CNOTE"), "cnote extension check is case-insensitive");
