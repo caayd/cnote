@@ -70,6 +70,8 @@ PdfiumBackgroundProvider::PdfiumBackgroundProvider(const PdfiumBackend& backend,
       fixedSource_(sourceIndex) {
     canvas_.capacity = 8U;
     canvas_.maxBytes = kPdfBackgroundCacheBytes;
+    thumbnails_.capacity = 2U;
+    thumbnails_.maxBytes = kPdfThumbnailCacheBytes;
 }
 
 std::unique_ptr<PdfBackgroundProvider> PdfiumBackgroundProvider::ThreadSource(
@@ -84,16 +86,20 @@ std::unique_ptr<PdfBackgroundProvider> PdfiumBackgroundProvider::ThreadSource(
     // the pixels the GUI already blitted, exactly as a GUI-side render would.
     // QImage shares the pixels; neither side writes them.
     const int scaleMilli = static_cast<int>(std::lround(rasterScale * 1000.0f));
-    for (const Entry& entry : canvas_.entries) {
-        if (entry.status == EntryStatus::Ready && !entry.image.isNull() && entry.key.pdfData == bytes.get()
-            && entry.key.source == sourceIndex && entry.key.page == pageIndex
-            && entry.key.scaleMilli == scaleMilli) {
-            Entry seeded = entry;
-            seeded.rendered = false;
-            source->canvas_.bytes += static_cast<std::size_t>(seeded.image.sizeInBytes());
-            source->canvas_.entries.push_back(std::move(seeded));
+    const auto seed = [&](const Cache& from, Cache& to) {
+        for (const Entry& entry : from.entries) {
+            if (entry.status == EntryStatus::Ready && !entry.image.isNull() && entry.key.pdfData == bytes.get()
+                && entry.key.source == sourceIndex && entry.key.page == pageIndex
+                && entry.key.scaleMilli == scaleMilli) {
+                Entry seeded = entry;
+                seeded.rendered = false;
+                to.bytes += static_cast<std::size_t>(seeded.image.sizeInBytes());
+                to.entries.push_back(std::move(seeded));
+            }
         }
-    }
+    };
+    seed(canvas_, source->canvas_);
+    seed(thumbnails_, source->thumbnails_);
     return source;
 }
 
@@ -102,17 +108,25 @@ void PdfiumBackgroundProvider::AdoptRendered(PdfBackgroundProvider& threadSource
     if (source == nullptr || source->identity_ != identity_) {
         return;
     }
-    for (Entry& entry : source->canvas_.entries) {
-        if (!entry.rendered || Lookup(canvas_, entry.key, nullptr)) {
-            continue;
+    const auto adopt = [this](Cache& from, Cache& to) {
+        for (Entry& entry : from.entries) {
+            if (!entry.rendered || Lookup(to, entry.key, nullptr)) {
+                continue;
+            }
+            Store(to, entry.key, std::move(entry.image), entry.status);
         }
-        Store(canvas_, entry.key, std::move(entry.image), entry.status);
-    }
+        from = Cache {};
+    };
+    adopt(source->canvas_, canvas_);
+    adopt(source->thumbnails_, thumbnails_);
     renderCount_ += source->renderCount_;
     fullPageRenderCount_ += source->fullPageRenderCount_;
     regionRenderCount_ += source->regionRenderCount_;
     failedRenderCount_ += source->failedRenderCount_;
-    source->canvas_ = Cache {};
+    source->renderCount_ = 0;
+    source->fullPageRenderCount_ = 0;
+    source->regionRenderCount_ = 0;
+    source->failedRenderCount_ = 0;
 }
 
 std::shared_ptr<std::vector<std::uint8_t>> PdfiumBackgroundProvider::SourceBytes(std::int32_t sourceIndex) const {

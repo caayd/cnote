@@ -1385,10 +1385,11 @@ void TestSidebarSlideState() {
     Check(!sidebar.SidebarVisible(), "the closed sidebar paints nothing");
 }
 
-void TestSidebarThumbnailCacheInvalidation() {
+void TestSidebarThumbnailCacheInvalidation(bool background) {
     QWidget host;
     host.resize(1400, 900);
     cnote::ui::SidebarWidget sidebar(&host);
+    sidebar.SetBackgroundRendering(background);
     cnote::Document document = BuildDocument(3);
     sidebar.SetDocument(&document, nullptr);
     sidebar.SetHostClientRect(host.rect(), 34);
@@ -1418,10 +1419,11 @@ void TestSidebarThumbnailCacheInvalidation() {
     Check(!sidebar.HasThumbnail(0), "no stale thumbnail survives a page removal");
 }
 
-void TestSidebarThumbnailRenderingIsDeferred() {
+void TestSidebarThumbnailRenderingIsDeferred(bool background) {
     QWidget host;
     host.resize(1400, 900);
     cnote::ui::SidebarWidget sidebar(&host);
+    sidebar.SetBackgroundRendering(background);
     cnote::Document document = BuildDocument(6);
     sidebar.SetDocument(&document, nullptr);
     sidebar.SetHostClientRect(host.rect(), 34);
@@ -1472,10 +1474,11 @@ void TestSidebarThumbnailRenderingIsDeferred() {
     Check(sidebar.ThumbnailRenderCount() == warmCount, "a warm reopen reuses cached thumbnails");
 }
 
-void TestSidebarThumbnailKeyIgnoresText() {
+void TestSidebarThumbnailKeyIgnoresText(bool background) {
     QWidget host;
     host.resize(1400, 900);
     cnote::ui::SidebarWidget sidebar(&host);
+    sidebar.SetBackgroundRendering(background);
     cnote::Document document = BuildDocument(3);
     sidebar.SetDocument(&document, nullptr);
     sidebar.SetHostClientRect(host.rect(), 34);
@@ -1505,10 +1508,11 @@ void TestSidebarThumbnailKeyIgnoresText() {
         "a stroke commit re-rasterizes the thumbnail");
 }
 
-void TestSidebarThumbnailDiscardsMidGestureRender() {
+void TestSidebarThumbnailDiscardsMidGestureRender(bool background) {
     QWidget host;
     host.resize(1400, 900);
     cnote::ui::SidebarWidget sidebar(&host);
+    sidebar.SetBackgroundRendering(background);
     cnote::Document document = BuildDocument(3);
     std::uint64_t transient = 0;
     sidebar.SetTransientGenerationProvider([&transient]() { return transient; });
@@ -1596,10 +1600,11 @@ void TestSidebarCommitRepaintsOnlyChangedItems() {
     sidebar.removeEventFilter(&watcher);
 }
 
-void TestSidebarThumbnailCacheBudget() {
+void TestSidebarThumbnailCacheBudget(bool background) {
     QWidget host;
     host.resize(1400, 900);
     cnote::ui::SidebarWidget sidebar(&host);
+    sidebar.SetBackgroundRendering(background);
     cnote::Document document = BuildDocument(80);
     sidebar.SetDocument(&document, nullptr);
     sidebar.SetHostClientRect(host.rect(), 34);
@@ -1645,6 +1650,37 @@ void TestSidebarThumbnailCacheBudget() {
     static_cast<void>(sidebar.grab());
     Check(WaitFor([&]() { return sidebar.HasThumbnail(0); }, 3000), "the evicted page recomposes when visible again");
     Check(thumbnailImage(0) == firstImage, "a recomposed thumbnail is pixel-identical");
+}
+
+// Background composition (the app's mode) draws the same thumbnails as the
+// GUI-thread path, and FinishPendingThumbnails (captures) leaves none pending.
+void TestSidebarBackgroundThumbnailParity() {
+    cnote::Document document = BuildDocument(4);
+    const auto settledFrame = [&document](bool background) {
+        QWidget host;
+        host.resize(1400, 900);
+        cnote::ui::SidebarWidget sidebar(&host);
+        sidebar.SetBackgroundRendering(background);
+        sidebar.SetDocument(&document, nullptr);
+        sidebar.SetHostClientRect(host.rect(), 34);
+        sidebar.SetOpen(true);
+        host.show();
+        QApplication::processEvents();
+        Check(WaitFor([&]() { return sidebar.SlideProgress() >= 0.999; }, 3000), "sidebar opens before the parity test");
+        static_cast<void>(sidebar.grab());
+        if (background) {
+            sidebar.FinishPendingThumbnails();
+            Check(sidebar.PendingThumbnailJobCount() == 0U, "finishing leaves no thumbnail queued");
+        }
+        Check(WaitFor([&]() { return sidebar.HasThumbnail(0) && sidebar.HasThumbnail(1); }, 3000),
+            "the visible thumbnails are composed");
+        Check(WaitForThumbnailQuiet(sidebar), "the thumbnail pass settles");
+        return sidebar.grab().toImage();
+    };
+    const QImage inlineFrame = settledFrame(false);
+    const QImage backgroundFrame = settledFrame(true);
+    Check(!inlineFrame.isNull() && backgroundFrame == inlineFrame,
+        "background-composed thumbnails match GUI-composed ones");
 }
 
 void TestSidebarDragReorder() {
@@ -2345,12 +2381,15 @@ int main(int argc, char** argv) {
     TestSidebarLayoutParity();
     TestSidebarLayoutScaling();
     TestSidebarScrollClampsAfterPageRemoval();
-    TestSidebarThumbnailCacheInvalidation();
-    TestSidebarThumbnailRenderingIsDeferred();
-    TestSidebarThumbnailKeyIgnoresText();
-    TestSidebarThumbnailDiscardsMidGestureRender();
+    for (const bool background : { false, true }) {
+        TestSidebarThumbnailCacheInvalidation(background);
+        TestSidebarThumbnailRenderingIsDeferred(background);
+        TestSidebarThumbnailKeyIgnoresText(background);
+        TestSidebarThumbnailDiscardsMidGestureRender(background);
+        TestSidebarThumbnailCacheBudget(background);
+    }
+    TestSidebarBackgroundThumbnailParity();
     TestSidebarCommitRepaintsOnlyChangedItems();
-    TestSidebarThumbnailCacheBudget();
     TestToolbarAutoHide();
     TestOverlayDismissalConsumesPaletteMenu();
     TestToolbarToolIconsAreBundled();

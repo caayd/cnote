@@ -3,7 +3,71 @@
 #include <algorithm>
 #include <utility>
 
+#include <QPainter>
+
 namespace cnote::ui {
+
+float PageThumbnailScale(const Page& page, QSize size) {
+    const qreal scaleX = static_cast<qreal>(size.width()) / std::max(1.0f, page.width);
+    const qreal scaleY = static_cast<qreal>(size.height()) / std::max(1.0f, page.height);
+    return static_cast<float>(std::min(scaleX, scaleY));
+}
+
+QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground) {
+    if (size.isEmpty() || page.width <= 0.0f || page.height <= 0.0f) {
+        return {};
+    }
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull()) {
+        return {};
+    }
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+    const float scale = PageThumbnailScale(page, size);
+    const QRectF destination(QPointF(0.0, 0.0), QSizeF(size));
+
+    bool drewBackground = false;
+    if (pdfBackground != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
+        const QImage background = pdfBackground->PageBackground(
+            page.sourcePdfSourceIndex, page.sourcePdfPageIndex, scale, render::PdfBackgroundUse::Thumbnail);
+        if (!background.isNull()) {
+            // The provider renders source orientation; page rotation applies
+            // about the thumbnail centre.
+            painter.save();
+            painter.translate(destination.center());
+            painter.rotate(static_cast<qreal>(page.rotationDegrees));
+            painter.drawImage(QRectF(
+                    -static_cast<qreal>(background.width()) * 0.5,
+                    -static_cast<qreal>(background.height()) * 0.5,
+                    static_cast<qreal>(background.width()),
+                    static_cast<qreal>(background.height())),
+                background);
+            painter.restore();
+            drewBackground = true;
+        }
+    }
+    if (!drewBackground && !page.raster.pixels.empty() && page.raster.width > 0 && page.raster.height > 0) {
+        const QImage view = render::WrapBgraImage(page.raster.pixels.data(), page.raster.width, page.raster.height, page.raster.stride);
+        painter.drawImage(destination, view);
+    }
+
+    render::PageRenderParams params;
+    params.scale = scale;
+    params.devicePixelRatio = 1.0f;
+    for (const PageImage& pageImage : page.images) {
+        render::PaintImage(painter, pageImage, params, 1.0f);
+    }
+    // The reference thumbnail cache paints images and strokes only; text and
+    // LaTeX are intentionally absent (App.cpp:4388-4437).
+    for (const Stroke& stroke : page.strokes) {
+        render::PaintStrokePreview(painter, stroke, params, 1.0f);
+    }
+    painter.end();
+    return image;
+}
 
 PageRenderQueue::PageRenderQueue(std::function<void()> resultsReady)
     : resultsReady_(std::move(resultsReady)),
@@ -118,6 +182,9 @@ PageRenderResult PageRenderQueue::Render(PageRenderJob job) {
         if (!result.surface.isNull()) {
             result.surface.setDevicePixelRatio(params.devicePixelRatio);
         }
+        break;
+    case PageRenderKind::Thumbnail:
+        result.surface = RenderPageThumbnail(*job.page, job.thumbnailSize, job.pdf.get());
         break;
     }
     // The page copy and bounds die here, on the worker, not in the GUI's drain.

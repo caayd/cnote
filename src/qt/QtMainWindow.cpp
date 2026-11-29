@@ -391,6 +391,7 @@ QtMainWindow::QtMainWindow(
         }
         UpdateChrome();
     });
+    connect(&controller_, &QtDocumentController::PdfTextReady, canvas_, &ui::CanvasWidget::NotifyPdfTextReady);
     connect(&controller_, &QtDocumentController::EditStateChanged, this, [this]() {
         // An edit that ended outside the canvas (Undo/Redo, a remote commit,
         // session replacement) leaves its overlay editor behind; sync hides
@@ -748,6 +749,7 @@ void QtMainWindow::CreateChrome() {
     connect(toolbar_, &ui::ToolbarWidget::PaletteOverlayToggled, this, [this](bool) { UpdateChrome(); });
 
     sidebar_ = new ui::SidebarWidget(this);
+    sidebar_->SetBackgroundRendering(true);
     {
         // Thumbnails cache committed page content.  In-place gestures mutate
         // it without a page epoch bump and are tracked by the shared session's
@@ -1467,9 +1469,10 @@ void QtMainWindow::PasteSelection() {
 }
 
 QtMainWindow::~QtMainWindow() {
-    // The render worker uses the controller's PDF backend; stop it while the
-    // controller (a member, destroyed before child widgets) still exists.
+    // The render workers use the controller's PDF backend; stop them while
+    // the controller (a member, destroyed before child widgets) still exists.
     canvas_->SetBackgroundRendering(false);
+    sidebar_->SetBackgroundRendering(false);
 }
 
 bool QtMainWindow::OpenPath(const std::filesystem::path& path) {

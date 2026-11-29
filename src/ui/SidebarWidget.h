@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -30,6 +31,7 @@ class QTimer;
 class QVariantAnimation;
 
 namespace cnote::ui {
+class PageRenderQueue;
 
 // Reference left-edge PDF sidebar (plan steps 6.1/6.2).
 //
@@ -136,6 +138,15 @@ public:
     [[nodiscard]] std::size_t ThumbnailCacheBytes() const { return thumbnailCacheBytes_; }
     [[nodiscard]] std::uint64_t ThumbnailRenderCount() const { return thumbnailRenderCount_; }
     static constexpr std::size_t kThumbnailCacheBudgetBytes = 4U * 1024U * 1024U;
+    // Thumbnails compose on a background worker (off by default: tests and
+    // tools compose on the GUI thread).  While a page's thumbnail is queued its
+    // item shows the placeholder.  The host turns it off before the PDF
+    // backend the worker reads goes away.
+    void SetBackgroundRendering(bool enabled);
+    [[nodiscard]] bool BackgroundRendering() const { return renderQueue_ != nullptr; }
+    // Waits for queued thumbnails and applies them (captures, tests).
+    void FinishPendingThumbnails();
+    [[nodiscard]] std::size_t PendingThumbnailJobCount() const { return thumbnailJobs_.size(); }
     // List-geometry counters.  `PageLayoutBuildCount` counts prefix-table
     // rebuilds (one cold pass over the document, then reused by paint, hit
     // tests and drops); `PageLayoutRowReads` counts cached rows examined by
@@ -204,6 +215,13 @@ private:
     void EnsureCurrentPageVisible();
     const QImage* ThumbnailAt(std::size_t index, int width, int height);
     bool RenderThumbnail(std::size_t index, int width, int height);
+    // Caches `image` for page `index`, composed from content hashing to
+    // `fingerprint` (ThumbnailInputFingerprint) and current as of now.
+    void StoreThumbnail(std::size_t index, QImage image, std::uint64_t fingerprint);
+    // Queues page `index` on the worker; false when it must compose inline
+    // (its PDF background has no thread source).
+    bool QueueThumbnail(std::size_t index, int width, int height);
+    void ApplyThumbnailResults();
     void RequestThumbnailRenders();
     void RenderVisibleThumbnails();
     void TrimThumbnailCache();
@@ -299,6 +317,9 @@ private:
     // composes these outside paint.  Paint appends, the timer consumes, so
     // repeated slide/paint frames coalesce into one pass over unique pages.
     std::vector<std::size_t> pendingThumbnailPages_ {};
+    // Background composition (SetBackgroundRendering): queued page -> job id.
+    // A result whose id no longer matches (invalidated, re-queued) is dropped.
+    std::unordered_map<std::size_t, std::uint64_t> thumbnailJobs_ {};
 
     // Page revisions at the last SetDocument/NotifyDocumentChanged, used to
     // dirty only the item rects a commit changed.  Sizes detect layout shifts
@@ -344,6 +365,9 @@ private:
     mutable PageLayoutCache pageLayout_ {};
     mutable std::uint64_t pageLayoutBuildCount_ = 0;
     mutable std::uint64_t pageLayoutRowReads_ = 0;
+    // Last member: destroyed first, so the worker stops before anything a
+    // result callback could touch.
+    std::unique_ptr<PageRenderQueue> renderQueue_ {};
 };
 
 }  // namespace cnote::ui

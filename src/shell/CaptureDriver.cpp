@@ -21,6 +21,7 @@
 
 #include "Unicode.h"
 #include "ui/CanvasWidget.h"
+#include "ui/SidebarWidget.h"
 #include "ui/PointerPositionQt.h"
 
 namespace cnote::shell {
@@ -356,14 +357,20 @@ void SetScreenScale(qreal factor) {
 
 QImage GrabComposite(QWidget& window) {
     // A capture shows the finished frame: a first grab paints (queueing the
-    // rasters the frame still needs on the canvas' render worker), the renders
-    // finish, and the captured grab paints them.
+    // rasters and thumbnails the frame still needs on the render workers),
+    // they finish, and the captured grab paints them.
     const QList<ui::CanvasWidget*> canvases = window.findChildren<ui::CanvasWidget*>();
+    const QList<ui::SidebarWidget*> sidebars = window.findChildren<ui::SidebarWidget*>();
     if (std::any_of(canvases.begin(), canvases.end(),
-            [](const ui::CanvasWidget* canvas) { return canvas->BackgroundRendering(); })) {
+            [](const ui::CanvasWidget* canvas) { return canvas->BackgroundRendering(); })
+        || std::any_of(sidebars.begin(), sidebars.end(),
+            [](const ui::SidebarWidget* sidebar) { return sidebar->BackgroundRendering(); })) {
         static_cast<void>(window.grab());
         for (ui::CanvasWidget* canvas : canvases) {
             canvas->FinishPendingRenders();
+        }
+        for (ui::SidebarWidget* sidebar : sidebars) {
+            sidebar->FinishPendingThumbnails();
         }
     }
     const QPixmap base = window.grab();
