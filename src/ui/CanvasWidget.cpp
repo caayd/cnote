@@ -985,6 +985,7 @@ void CanvasWidget::SetBackgroundRendering(bool enabled) {
         renderQueue_.reset();
         pendingRenders_.clear();
         pageSnapshots_.clear();
+        committedInk_.clear();
     }
     update();
 }
@@ -1531,6 +1532,122 @@ bool CanvasWidget::BlitSurface(QPainter& painter, const CanvasPageView& view, co
         }
     }
     return true;
+}
+
+void CanvasWidget::PaintCommittedInk(QPainter& painter, const CanvasPageView& view, const Page& page) {
+    const auto found = committedInk_.find(view.pageIndex);
+    if (found == committedInk_.end()) {
+        return;
+    }
+    std::vector<Stroke>& strokes = found->second;
+    const float dpr = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
+    const float deviceScale = view.scale * dpr;
+    const QSize pageSize = render::PageSurfacePixelSize(page, RenderParamsFor(view));
+    // Device rect of the stroke on this page's current raster (the margin
+    // CommitStroke composites with).
+    const auto deviceBounds = [&](const Stroke& stroke) -> std::optional<QRect> {
+        float minX = 0.0f;
+        float minY = 0.0f;
+        float maxX = 0.0f;
+        float maxY = 0.0f;
+        if (!StrokeBounds(stroke, &minX, &minY, &maxX, &maxY)) {
+            return std::nullopt;
+        }
+        const float margin = stroke.style.width * 0.5f + 4.0f;
+        return QRectF(static_cast<qreal>((minX - margin) * deviceScale), static_cast<qreal>((minY - margin) * deviceScale),
+            static_cast<qreal>((maxX - minX + (margin * 2.0f)) * deviceScale),
+            static_cast<qreal>((maxY - minY + (margin * 2.0f)) * deviceScale))
+            .toAlignedRect()
+            .intersected(QRect(QPoint(0, 0), pageSize));
+    };
+    const auto onPage = [&page](const Stroke& stroke) {
+        // Newest strokes sit at the back.  An undo, erase or move leaves no
+        // identical stroke, and the ink must go with it.
+        return std::any_of(page.strokes.rbegin(), page.strokes.rend(), [&stroke](const Stroke& candidate) {
+            return candidate.points.size() == stroke.points.size() && candidate.style.color == stroke.style.color
+                && candidate.style.width == stroke.style.width && candidate.pressures == stroke.pressures
+                && std::equal(candidate.points.begin(), candidate.points.end(), stroke.points.begin(),
+                    [](const Vec2& a, const Vec2& b) { return a.x == b.x && a.y == b.y; });
+        });
+    };
+    // Rasters stamped with the page's current content: the commit composited
+    // the stroke into them, or they rendered after it.
+    const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(view.pageIndex);
+    std::vector<const SurfaceEntry*> fresh;
+    if (const auto pageSurfaces = surfaces_.find(view.pageIndex); pageSurfaces != surfaces_.end()) {
+        for (const SurfaceEntry& entry : pageSurfaces->second.entries) {
+            if (!entry.stale && entry.pageEpoch == epoch && entry.devicePixelRatio == cachedDevicePixelRatio_) {
+                fresh.push_back(&entry);
+            }
+        }
+    }
+    // A full raster (the tiled backdrop, another scale) covers the whole
+    // page, and the underlay paints it wherever tiles are missing.
+    const bool freshFull = std::any_of(fresh.begin(), fresh.end(),
+        [](const SurfaceEntry* entry) { return !entry->tiled && !entry->cache.image.isNull(); });
+    const auto covered = [&](const Stroke& stroke) {
+        if (freshFull) {
+            return true;
+        }
+        const std::optional<QRect> bounds = deviceBounds(stroke);
+        if (!bounds.has_value() || bounds->isEmpty()) {
+            return true;
+        }
+        const int tileSize = SurfaceTileSize(view);
+        return std::any_of(fresh.begin(), fresh.end(), [&](const SurfaceEntry* entry) {
+            if (!entry->tiled || entry->scale != view.scale) {
+                return false;
+            }
+            for (int row = bounds->top() / tileSize; row <= bounds->bottom() / tileSize; ++row) {
+                for (int column = bounds->left() / tileSize; column <= bounds->right() / tileSize; ++column) {
+                    const QPoint origin(column * tileSize, row * tileSize);
+                    if (std::none_of(entry->tiles.begin(), entry->tiles.end(), [&origin](const SurfaceEntry::Tile& tile) {
+                            return tile.deviceRect.topLeft() == origin && !tile.image.isNull();
+                        })) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        });
+    };
+    strokes.erase(std::remove_if(strokes.begin(), strokes.end(),
+                      [&](const Stroke& stroke) { return !onPage(stroke) || covered(stroke); }),
+        strokes.end());
+    if (strokes.empty()) {
+        committedInk_.erase(found);
+        return;
+    }
+    // Only where no fresh tile is painted: those carry the stroke already, and
+    // drawing it twice would darken its antialiased edges.  Tiles map onto
+    // the page the way PaintUnderlay stretches them.
+    QRegion uncovered(view.rect.toAlignedRect());
+    for (const SurfaceEntry* entry : fresh) {
+        if (!entry->tiled) {
+            continue;
+        }
+        CanvasPageView entryView = view;
+        entryView.scale = entry->scale;
+        const QSize entrySize = render::PageSurfacePixelSize(page, RenderParamsFor(entryView));
+        const qreal scaleX = view.rect.width() / std::max(1, entrySize.width());
+        const qreal scaleY = view.rect.height() / std::max(1, entrySize.height());
+        for (const SurfaceEntry::Tile& tile : entry->tiles) {
+            if (!tile.image.isNull()) {
+                uncovered -= QRectF(view.rect.left() + (tile.deviceRect.x() * scaleX),
+                    view.rect.top() + (tile.deviceRect.y() * scaleY),
+                    tile.deviceRect.width() * scaleX, tile.deviceRect.height() * scaleY)
+                                 .toAlignedRect();
+            }
+        }
+    }
+    painter.save();
+    painter.setClipRegion(uncovered, Qt::IntersectClip);
+    painter.translate(view.rect.topLeft());
+    const render::PageRenderParams params = RenderParamsFor(view);
+    for (const Stroke& stroke : strokes) {
+        render::PaintStrokePreview(painter, stroke, params, 1.0f);
+    }
+    painter.restore();
 }
 
 void CanvasWidget::EnsureGestureFallback(const CanvasPageView& view, const Page& page, const QRect& clip) {
@@ -2512,6 +2629,8 @@ void CanvasWidget::NotifyDocumentChanged() {
     knownPageEpochs_ = std::move(epochs);
     if (layoutChanged) {
         InvalidatePageLayout();
+        // Page slots moved: the ink's page index may name another page.
+        committedInk_.clear();
     }
     SyncFocusedPage();
     if (layoutChanged) {
@@ -2886,15 +3005,18 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             }
         } else if (entry != nullptr && BlitSurface(painter, view, *entry, event->rect())) {
             // Cached raster blitted 1:1 (full surface or visible tiles).
+            PaintCommittedInk(painter, view, page);
         } else if (PaintUnderlay(painter, view, nullptr)) {
             // No fresh raster at this scale yet (deferred replacement, a zoom
             // session, or an edit whose re-render is pending): the page's other
             // rasters, resampled, with the sharpest on top.
+            PaintCommittedInk(painter, view, page);
         } else if (AnyRenderPending(view.pageIndex)) {
             // Its raster is on the way from the render worker: a blank page
             // for these frames, instead of painting it vector-live here (a
             // PDF background or dense ink would stall this paint).
             painter.fillRect(view.rect, Qt::white);
+            PaintCommittedInk(painter, view, page);
         } else {
             // Nothing cached at any scale: paint the page vector-live.  This is
             // bounded memory; the pre-pass's deferred render replaces it.
@@ -5492,6 +5614,18 @@ void CanvasWidget::CommitStroke() {
         const float deviceScale = entry.scale * devicePixelRatio;
         const std::uint64_t postCommitSignature =
             render::PageSurfaceSignature(*pendingPage, logicalParams);
+        if (renderQueue_ != nullptr && (entry.tiled ? entry.tiles.empty() : entry.cache.image.isNull())) {
+            // Its raster is still on the render worker: nothing to composite
+            // into.  Re-stamped, it re-queues with the stroke instead of
+            // turning stale (which renders the page inline); the stroke shows
+            // as committed ink until the raster lands (PaintCommittedInk).
+            if (entry.tiled) {
+                entry.tileSignature = postCommitSignature;
+            } else {
+                entry.cache.signature = postCommitSignature;
+            }
+            return true;
+        }
         if (!entry.tiled && !entry.cache.image.isNull()
             && entry.cache.image.size() == QSize(
                 std::max(1, static_cast<int>(std::lround(pendingPage->width * deviceScale))),
@@ -5557,7 +5691,7 @@ void CanvasWidget::CommitStroke() {
             for (SurfaceEntry& candidate : pageSurfaces->second.entries) {
                 if (candidate.stale || candidate.pageEpoch != epochBeforeCommit
                     || candidate.devicePixelRatio != devicePixelRatio
-                    || !(candidate.cache.valid || candidate.tiled)) {
+                    || !(candidate.cache.valid || candidate.tiled || renderQueue_ != nullptr)) {
                     continue;
                 }
                 if (composite(candidate)) {
@@ -5575,6 +5709,11 @@ void CanvasWidget::CommitStroke() {
     // while its replacement renders.
     if (const std::uint64_t epochAfter = document.PageEpoch(pageIndex); epochAfter != epochBeforeCommit) {
         MarkPageStale(pageIndex, epochBeforeCommit, epochAfter);
+    }
+    if (hasPending && renderQueue_ != nullptr) {
+        // Rasters of this page may still be on the render worker, rendered
+        // without the stroke; paint keeps it on screen until they land.
+        committedInk_[pageIndex].push_back(std::move(committed));
     }
     // Only the stroke's pixels changed.
     MarkTransientDirty(strokeDirty);
