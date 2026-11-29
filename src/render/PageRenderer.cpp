@@ -289,9 +289,13 @@ float StrokeRenderInkDiameter(const Stroke& stroke, float scale, float pressure)
         stroke.style.width * scale / kStrokeRenderWidthDivisor * InkWidthFactor(pressure));
 }
 
-QPainterPath InkOutlinePath(const InkOutline& outline) {
-    QPainterPath path;
+void BuildInkOutlinePath(const InkOutline& outline, QPainterPath& path) {
+    path.clear();
     path.setFillRule(Qt::WindingFill);
+    // MoveTo + LineTo + closeSubpath per polygon, plus the initial element.
+    const std::size_t elements = outline.vertices.size() + outline.polygonEnds.size() + 1U;
+    const std::size_t limit = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    path.reserve(static_cast<int>(std::min(elements, limit)));
     std::uint32_t begin = 0;
     for (const std::uint32_t end : outline.polygonEnds) {
         if (end > begin) {
@@ -304,6 +308,11 @@ QPainterPath InkOutlinePath(const InkOutline& outline) {
         }
         begin = end;
     }
+}
+
+QPainterPath InkOutlinePath(const InkOutline& outline) {
+    QPainterPath path;
+    BuildInkOutlinePath(outline, path);
     return path;
 }
 

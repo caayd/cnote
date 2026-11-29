@@ -145,6 +145,10 @@ void PaintPageSubset(QPainter& painter, const Page& page, const QPointF& pageOri
 // A nonzero-filled QPainterPath of an ink outline (selection/InkOutline.h).
 [[nodiscard]] QPainterPath InkOutlinePath(const InkOutline& outline);
 
+// The same path, rewritten into `path` with its element storage reused
+// (clear + reserve), for callers that rebuild one outline per frame.
+void BuildInkOutlinePath(const InkOutline& outline, QPainterPath& path);
+
 // Draws one image in page units (rotation and opacity applied). `params.scale`
 // maps page units to painter units exactly like PaintPage.
 void PaintImage(QPainter& painter, const PageImage& image, const PageRenderParams& params, float opacity);

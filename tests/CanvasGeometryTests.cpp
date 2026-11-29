@@ -871,6 +871,23 @@ int main(int argc, char** argv) {
         };
         Check(trailPixels(canvas.grab().toImage()) == 0, "no eraser trail before erasing");
         SendMouse(canvas, QEvent::MouseButtonPress, center + QPointF(-100.0, 0.0), Qt::LeftButton, Qt::LeftButton);
+        // PERF-026: a resting head is the same geometry on every frame, so
+        // repeated repaints must reuse the trail's outline, painter path and
+        // centerline scratch instead of growing them.
+        canvas.grab();
+        const std::uint64_t outlineGrowths = canvas.EraserTrailOutlineGrowthCount();
+        const std::uint64_t pathGrowths = canvas.EraserTrailPathGrowthCount();
+        const std::uint64_t bufferGrowths = canvas.EraserTrailBufferGrowthCount();
+        canvas.grab();
+        canvas.grab();
+        std::printf("ERASER-TRAIL reuse outlineGrowths=%llu pathGrowths=%llu bufferGrowths=%llu\n",
+            static_cast<unsigned long long>(canvas.EraserTrailOutlineGrowthCount() - outlineGrowths),
+            static_cast<unsigned long long>(canvas.EraserTrailPathGrowthCount() - pathGrowths),
+            static_cast<unsigned long long>(canvas.EraserTrailBufferGrowthCount() - bufferGrowths));
+        Check(canvas.EraserTrailOutlineGrowthCount() == outlineGrowths
+                && canvas.EraserTrailPathGrowthCount() == pathGrowths
+                && canvas.EraserTrailBufferGrowthCount() == bufferGrowths,
+            "a steady eraser trail repaint grows no outline, path or centerline buffers");
         for (int step = 1; step <= 20; ++step) {
             SendMouse(canvas, QEvent::MouseMove, center + QPointF(-100.0 + (10.0 * step), 0.0), Qt::NoButton, Qt::LeftButton);
         }
