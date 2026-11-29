@@ -297,6 +297,10 @@ public:
     // The actual QPaintEvent region of the most recent paint: the check that a
     // narrowed request reached the widget, not only the dirty-rect arithmetic.
     [[nodiscard]] QRegion LastPaintRegion() const { return lastPaintRegion_; }
+    // Number of display-cadence frames the wheel chase has presented, and the
+    // nominal display period behind that clock, for the cadence tests.
+    [[nodiscard]] std::uint64_t SmoothScrollFrameCount() const { return smoothScrollFrameCount_; }
+    [[nodiscard]] int SmoothScrollDisplayPeriodMs() const;
     // Page-layout cache diagnostics (PERF-003): how many times the cached
     // document-space placement was rebuilt, and how many layout entries view
     // lookups have touched (derived views + binary-search probes + rebuilt
@@ -572,10 +576,28 @@ private:
     // Wheel-notch smooth scroll: notches accumulate onto the target and a
     // frame-rate-independent exponential chase moves the pan toward it, so a
     // fast flick travels its full distance instead of capping at one notch
-    // per animation restart.
+    // per animation restart.  The frame clock runs the step once per presented
+    // frame, scheduled from the compositor's vblank on Windows and the screen
+    // refresh interval elsewhere; the paint itself stays free of viewport
+    // mutations.
     void StartSmoothScroll(const QPointF& delta);
     void StopSmoothScroll();
-    void UpdateSmoothScroll();
+    // Moves the pan one presented frame toward the accumulated target.  Called
+    // from paintEvent before the frame is painted; the clock is elapsed time,
+    // so the motion does not depend on the refresh rate.
+    void AdvanceSmoothScroll();
+    // Queues the next presented frame while the chase is active.  At most one
+    // frame is outstanding, so a slow event loop cannot pile up frames.
+    void RequestSmoothScrollFrame();
+    // Display-cadence timer callback: runs one frame step (advance, focus,
+    // overlay placement, chrome notification) outside paintEvent, then queues
+    // exactly one full-canvas paint.  Invokable so the cadence tests can drive
+    // the production frame step without the timer.
+    Q_INVOKABLE void UpdateSmoothScrollFrame();
+    // Milliseconds until the next presented frame.  On Windows this is the
+    // compositor's next vblank (DwmGetCompositionTimingInfo); elsewhere, and
+    // when the timing is unavailable, it is the screen's refresh interval.
+    [[nodiscard]] int SmoothScrollFrameDelayMs() const;
 
     // Cursor plumbing.  ApplyCursor() maps the kind the interaction asked for to
     // a real QCursor; the drawing and eraser cursors' pixmaps are built from the
@@ -827,7 +849,15 @@ private:
         QElapsedTimer clock {};
     };
     std::optional<SmoothScroll> smoothScroll_;
-    QTimer* scrollTimer_ = nullptr;
+    // Display-cadence frame clock: one single-shot timer per display frame,
+    // plus at most one queued paint.  The timer performs the frame step
+    // outside paintEvent; paintEvent only reports that the queued frame was
+    // presented and re-arms the clock, so a frame the display never presents
+    // does no further viewport or chrome work.
+    QTimer* scrollFrameTimer_ = nullptr;
+    bool smoothScrollFramePending_ = false;
+    bool smoothScrollPaintPending_ = false;
+    std::uint64_t smoothScrollFrameCount_ = 0;
     qreal precisionStartZoom_ = 1.0;
 
     // Cursor: the kind the current interaction/tool wants, the drawing cursor
