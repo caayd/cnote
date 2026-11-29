@@ -677,7 +677,7 @@ CanvasWidget::SurfaceEntry* CanvasWidget::FindSurfaceEntry(
     }
     const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(pageIndex);
     for (SurfaceEntry& entry : page->second.entries) {
-        if (entry.pageEpoch == epoch
+        if (!entry.stale && entry.pageEpoch == epoch
             && entry.scale == scale && entry.devicePixelRatio == devicePixelRatio
             && (entry.cache.valid || entry.tiled)) {
             return &entry;
@@ -686,25 +686,24 @@ CanvasWidget::SurfaceEntry* CanvasWidget::FindSurfaceEntry(
     return nullptr;
 }
 
-CanvasWidget::SurfaceEntry* CanvasWidget::NewestFullSurfaceEntry(std::size_t pageIndex) {
+CanvasWidget::SurfaceEntry* CanvasWidget::BestFullSurfaceEntry(std::size_t pageIndex) {
     const auto page = surfaces_.find(pageIndex);
     if (page == surfaces_.end()) {
         return nullptr;
     }
     const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(pageIndex);
+    SurfaceEntry* best = nullptr;
     for (SurfaceEntry& entry : page->second.entries) {
-        if (entry.pageEpoch == epoch && !entry.cache.image.isNull()) {
-            return &entry;
+        if (!entry.stale && entry.pageEpoch == epoch && !entry.cache.image.isNull()
+            && (best == nullptr || entry.scale > best->scale)) {
+            best = &entry;
         }
     }
-    return nullptr;
+    return best;
 }
 
 bool CanvasWidget::EnsureTiledBackdrop(const CanvasPageView& view, const Page& page,
     std::size_t& renderBudget, bool& deferred) {
-    if (NewestFullSurfaceEntry(view.pageIndex) != nullptr) {
-        return false;
-    }
     render::PageRenderParams params = RenderParamsFor(view);
     const QSize viewSize = render::PageSurfacePixelSize(page, params);
     const double viewBytes = static_cast<double>(render::RasterBytes(viewSize.width(), viewSize.height()));
@@ -725,6 +724,12 @@ bool CanvasWidget::EnsureTiledBackdrop(const CanvasPageView& view, const Page& p
     if (!render::RasterFitsBudget(size.width(), size.height(), kBackdropBudget)) {
         return false;
     }
+    // A full raster kept from a lower zoom serves when it is at least this
+    // sharp; a coarser one (from a far lower zoom) would stretch visibly.
+    if (const SurfaceEntry* full = BestFullSurfaceEntry(view.pageIndex);
+        full != nullptr && full->scale >= params.scale * 0.95f) {
+        return false;
+    }
     const std::size_t bytes = render::RasterBytes(size.width(), size.height());
     if (bytes > renderBudget) {
         deferred = true;
@@ -733,7 +738,8 @@ bool CanvasWidget::EnsureTiledBackdrop(const CanvasPageView& view, const Page& p
     renderBudget -= bytes;
     lastPaintSurfaceBytes_ += bytes;
     SurfaceEntry backdrop {
-        controller_.DocumentRef().PageEpoch(view.pageIndex), params.scale, params.devicePixelRatio, {}, 0, false, {} };
+        controller_.DocumentRef().PageEpoch(view.pageIndex), params.scale, params.devicePixelRatio, {}, 0, false, {},
+        false };
     render::EnsurePageSurface(backdrop.cache, page, params);
     ++surfaceRenders_;
     if (backdrop.cache.image.isNull()) {
@@ -749,7 +755,7 @@ bool CanvasWidget::EnsureTiledBackdrop(const CanvasPageView& view, const Page& p
 void CanvasWidget::CapPageEntries(std::size_t pageIndex, PageSurfaces& perPage) {
     std::vector<SurfaceEntry>& entries = perPage.entries;
     while (entries.size() > kScalesPerPage) {
-        const SurfaceEntry* full = NewestFullSurfaceEntry(pageIndex);
+        const SurfaceEntry* full = BestFullSurfaceEntry(pageIndex);
         auto victim = std::prev(entries.end());
         if (&*victim == full) {
             victim = std::prev(victim);
@@ -758,39 +764,200 @@ void CanvasWidget::CapPageEntries(std::size_t pageIndex, PageSurfaces& perPage) 
     }
 }
 
-void CanvasWidget::PaintStaleTiles(QPainter& painter, const CanvasPageView& view) {
+bool CanvasWidget::PaintUnderlay(QPainter& painter, const CanvasPageView& view, const SurfaceEntry* current) {
     const auto page = surfaces_.find(view.pageIndex);
+    if (page == surfaces_.end()) {
+        return false;
+    }
+    const Page& content = controller_.DocumentRef().PageAt(view.pageIndex);
+    const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(view.pageIndex);
+    const std::vector<SurfaceEntry>& entries = page->second.entries;
+    const auto usable = [&](const SurfaceEntry& entry, bool stale) {
+        return &entry != current && entry.stale == stale && entry.pageEpoch == epoch
+            && entry.devicePixelRatio == cachedDevicePixelRatio_;
+    };
+    bool drew = false;
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const auto paintLayer = [&](bool stale) {
+        // Full rasters, coarsest first, so each sharper one lands on top.
+        float drawnScale = -1.0f;
+        for (;;) {
+            const SurfaceEntry* next = nullptr;
+            for (const SurfaceEntry& entry : entries) {
+                if (usable(entry, stale) && !entry.tiled && !entry.cache.image.isNull() && entry.scale > drawnScale
+                    && (next == nullptr || entry.scale < next->scale)) {
+                    next = &entry;
+                }
+            }
+            if (next == nullptr) {
+                break;
+            }
+            painter.drawImage(view.rect, next->cache.image);
+            drawnScale = next->scale;
+            drew = true;
+        }
+        // Then cached tiles, which are sharper wherever they exist; the newest
+        // entry lands on top.  The entry's full-page device size maps onto
+        // view.rect, the same stretch as a full raster.
+        for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
+            if (!usable(*entry, stale) || !entry->tiled || entry->tiles.empty()) {
+                continue;
+            }
+            CanvasPageView entryView = view;
+            entryView.scale = entry->scale;
+            const QSize entrySize = render::PageSurfacePixelSize(content, RenderParamsFor(entryView));
+            const qreal scaleX = view.rect.width() / std::max(1, entrySize.width());
+            const qreal scaleY = view.rect.height() / std::max(1, entrySize.height());
+            for (const SurfaceEntry::Tile& tile : entry->tiles) {
+                if (tile.image.isNull()) {
+                    continue;
+                }
+                painter.drawImage(
+                    QRectF(
+                        view.rect.left() + (tile.deviceRect.x() * scaleX),
+                        view.rect.top() + (tile.deviceRect.y() * scaleY),
+                        tile.deviceRect.width() * scaleX,
+                        tile.deviceRect.height() * scaleY),
+                    tile.image);
+                drew = true;
+            }
+        }
+    };
+    // Earlier-epoch pixels go first: any fresh raster covers them, so they
+    // only show where nothing current exists yet.
+    paintLayer(true);
+    paintLayer(false);
+    return drew;
+}
+
+bool CanvasWidget::EntryCovers(
+    const SurfaceEntry& entry, const CanvasPageView& view, const Page& page, const QRect& clip) const {
+    if (!entry.tiled) {
+        return !entry.cache.image.isNull();
+    }
+    const std::optional<QRect> visible = VisiblePageDeviceRect(view, page, clip);
+    if (!visible.has_value()) {
+        return true;
+    }
+    const QSize pageSize = render::PageSurfacePixelSize(page, RenderParamsFor(view));
+    const int tileSize = SurfaceTileSize(view);
+    const int firstColumn = visible->left() / tileSize;
+    const int lastColumn = visible->right() / tileSize;
+    const int firstRow = visible->top() / tileSize;
+    const int lastRow = visible->bottom() / tileSize;
+    for (int row = firstRow; row <= lastRow; ++row) {
+        for (int column = firstColumn; column <= lastColumn; ++column) {
+            const QRect tileRect(
+                column * tileSize, row * tileSize,
+                std::min(tileSize, pageSize.width() - (column * tileSize)),
+                std::min(tileSize, pageSize.height() - (row * tileSize)));
+            const auto tile = std::find_if(entry.tiles.begin(), entry.tiles.end(),
+                [&tileRect](const SurfaceEntry::Tile& candidate) { return candidate.deviceRect == tileRect; });
+            if (tile == entry.tiles.end() || tile->image.isNull()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void CanvasWidget::MarkPageStale(std::size_t pageIndex, std::uint64_t epochBefore, std::uint64_t epochAfter) {
+    const auto page = surfaces_.find(pageIndex);
     if (page == surfaces_.end()) {
         return;
     }
-    const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(view.pageIndex);
-    for (const SurfaceEntry& entry : page->second.entries) {
-        if (entry.pageEpoch != epoch || !entry.tiled || entry.tiles.empty() || entry.scale == view.scale
-            || entry.devicePixelRatio != cachedDevicePixelRatio_) {
+    for (SurfaceEntry& entry : page->second.entries) {
+        if (entry.pageEpoch == epochBefore) {
+            entry.stale = true;
+            entry.pageEpoch = epochAfter;
+        }
+    }
+}
+
+void CanvasWidget::PatchPageRasters(std::size_t pageIndex, std::uint64_t epochBefore, const QRectF& region) {
+    const auto page = surfaces_.find(pageIndex);
+    const Document& document = controller_.DocumentRef();
+    if (page == surfaces_.end() || pageIndex >= document.PageCount() || region.isEmpty()) {
+        return;
+    }
+    const Page& content = document.PageAt(pageIndex);
+    const std::uint64_t epochAfter = document.PageEpoch(pageIndex);
+    const CanvasPageView view = CalculatePageView(pageIndex);
+    for (SurfaceEntry& entry : page->second.entries) {
+        if (entry.stale || entry.pageEpoch != epochBefore) {
             continue;
         }
-        // Same stretch as the full snapshot: the entry's full-page device size
-        // maps onto view.rect.
         CanvasPageView entryView = view;
         entryView.scale = entry.scale;
-        const QSize entrySize = render::PageSurfacePixelSize(
-            controller_.DocumentRef().PageAt(view.pageIndex), RenderParamsFor(entryView));
-        const qreal scaleX = view.rect.width() / std::max(1, entrySize.width());
-        const qreal scaleY = view.rect.height() / std::max(1, entrySize.height());
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        for (const SurfaceEntry::Tile& tile : entry.tiles) {
-            if (tile.image.isNull()) {
-                continue;
-            }
-            painter.drawImage(
-                QRectF(
-                    view.rect.left() + (tile.deviceRect.x() * scaleX),
-                    view.rect.top() + (tile.deviceRect.y() * scaleY),
-                    tile.deviceRect.width() * scaleX,
-                    tile.deviceRect.height() * scaleY),
-                tile.image);
+        const render::PageRenderParams params = RenderParamsForRegion(entryView);
+        if (entry.devicePixelRatio != params.devicePixelRatio) {
+            continue;
         }
-        return;
+        // Device pixels of the region, rounded out to the glyph alignment
+        // quantum so the patch's text lands on the same subpixel phase as the
+        // raster around it (the tile rule).
+        const QSize pageSize = render::PageSurfacePixelSize(content, params);
+        const double deviceScale = static_cast<double>(entry.scale) * static_cast<double>(params.devicePixelRatio);
+        const int alignment = render::RegionAlignment(params);
+        const QRect rounded = QRectF(region.x() * deviceScale, region.y() * deviceScale,
+            region.width() * deviceScale, region.height() * deviceScale).toAlignedRect();
+        const int left = (std::max(0, rounded.left()) / alignment) * alignment;
+        const int top = (std::max(0, rounded.top()) / alignment) * alignment;
+        const int right = ((rounded.left() + rounded.width() + alignment - 1) / alignment) * alignment;
+        const int bottom = ((rounded.top() + rounded.height() + alignment - 1) / alignment) * alignment;
+        const QRect device = QRect(left, top, right - left, bottom - top).intersected(QRect(QPoint(0, 0), pageSize));
+        const std::uint64_t signature = render::PageSurfaceSignature(content, RenderParamsFor(entryView));
+        bool patched = true;
+        if (!entry.tiled) {
+            QImage& image = entry.cache.image;
+            patched = !image.isNull() && image.size() == pageSize;
+            if (patched && !device.isEmpty()) {
+                const QImage patch = render::RenderPageSurfaceRegionPixels(content, params, device);
+                patched = !patch.isNull();
+                if (patched) {
+                    // Device-pixel placement: the raster carries the DPR, so
+                    // paint it at 1 for the copy.
+                    const qreal rasterDpr = image.devicePixelRatio();
+                    image.setDevicePixelRatio(1.0);
+                    QPainter painter(&image);
+                    painter.setCompositionMode(QPainter::CompositionMode_Source);
+                    painter.drawImage(device.topLeft(), patch);
+                    painter.end();
+                    image.setDevicePixelRatio(rasterDpr);
+                    ++surfacePatches_;
+                }
+            }
+            if (patched) {
+                entry.cache.signature = signature;
+            }
+        } else {
+            for (SurfaceEntry::Tile& tile : entry.tiles) {
+                const QRect part = device.intersected(tile.deviceRect);
+                if (tile.image.isNull() || part.isEmpty()) {
+                    continue;
+                }
+                const QImage patch = render::RenderPageSurfaceRegionPixels(content, params, part);
+                if (patch.isNull() || tile.image.size() != tile.deviceRect.size()) {
+                    patched = false;
+                    break;
+                }
+                // Device-pixel placement: tiles carry the DPR, so paint at 1.
+                const qreal tileDpr = tile.image.devicePixelRatio();
+                tile.image.setDevicePixelRatio(1.0);
+                QPainter painter(&tile.image);
+                painter.setCompositionMode(QPainter::CompositionMode_Source);
+                painter.drawImage(part.topLeft() - tile.deviceRect.topLeft(), patch);
+                painter.end();
+                tile.image.setDevicePixelRatio(tileDpr);
+                ++surfacePatches_;
+            }
+            if (patched) {
+                entry.tileSignature = signature;
+            }
+        }
+        if (patched) {
+            entry.pageEpoch = epochAfter;
+        }
     }
 }
 
@@ -891,6 +1058,10 @@ void CanvasWidget::EnsureVisibleTiles(SurfaceEntry& entry, const CanvasPageView&
         for (const QRect& tileRect : wanted) {
             QImage image = render::RenderPageSurfaceRegionPixels(page, params, tileRect);
             ++surfaceRenders_;
+            if (!image.isNull()) {
+                // Tagged like the full surface so BlitSurface copies it 1:1.
+                image.setDevicePixelRatio(params.devicePixelRatio);
+            }
             entry.tiles.push_back(SurfaceEntry::Tile { tileRect, std::move(image) });
         }
     }
@@ -946,8 +1117,9 @@ void CanvasWidget::TrimEntryTiles(SurfaceEntry& entry, const QRect& visibleDevic
 //    pixel of the full-page raster. Each tile is drawn with an explicit logical
 //    rect of device size / DPR, keeping the copy 1:1; the tile origin adds to
 //    the same device-pixel fraction the full surface would have. If some tiles
-//    are still pending (deferred by the render budget), the newest full-scale
-//    snapshot is drawn underneath so no hole shows while they fill in.
+//    are still pending (deferred by the render budget), every other cached
+//    raster of the page is painted underneath (PaintUnderlay) so no hole shows
+//    while they fill in.
 bool CanvasWidget::BlitSurface(QPainter& painter, const CanvasPageView& view, const SurfaceEntry& entry,
     const QRect& clip) {
     const qreal dpr = cachedDevicePixelRatio_ > 0.0 ? cachedDevicePixelRatio_ : 1.0;
@@ -970,47 +1142,33 @@ bool CanvasWidget::BlitSurface(QPainter& painter, const CanvasPageView& view, co
         return false;
     }
 
-    // Pending-tile backdrop: the newest full-scale snapshot, scaled into place.
-    const Page& blitPage = controller_.DocumentRef().PageAt(view.pageIndex);
-    const QSize pageSize = render::PageSurfacePixelSize(blitPage, RenderParamsFor(view));
-    const QRect visible = VisiblePageDeviceRect(view, blitPage, clip).value_or(QRect());
-    const int tileSize = SurfaceTileSize(view);
-    bool complete = !visible.isEmpty();
-    if (complete) {
-        const int firstColumn = visible.left() / tileSize;
-        const int lastColumn = visible.right() / tileSize;
-        const int firstRow = visible.top() / tileSize;
-        const int lastRow = visible.bottom() / tileSize;
-        for (int row = firstRow; row <= lastRow && complete; ++row) {
-            for (int column = firstColumn; column <= lastColumn && complete; ++column) {
-                const QRect tileRect(
-                    column * tileSize, row * tileSize,
-                    std::min(tileSize, pageSize.width() - (column * tileSize)),
-                    std::min(tileSize, pageSize.height() - (row * tileSize)));
-                const auto tile = std::find_if(entry.tiles.begin(), entry.tiles.end(),
-                    [&tileRect](const SurfaceEntry::Tile& candidate) { return candidate.deviceRect == tileRect; });
-                complete = tile != entry.tiles.end() && !tile->image.isNull();
-            }
-        }
-    }
-    if (!complete) {
-        if (SurfaceEntry* snapshot = NewestFullSurfaceEntry(view.pageIndex); snapshot != nullptr) {
-            painter.drawImage(view.rect, snapshot->cache.image);
-        }
+    // Pending tiles: the page's other rasters underneath, stretched into place.
+    if (!EntryCovers(entry, view, controller_.DocumentRef().PageAt(view.pageIndex), clip)) {
+        PaintUnderlay(painter, view, &entry);
     }
 
+    // Tile edges are integer device pixels of the page raster, and the raster
+    // engine rounds a scaled image's target origin half away from zero.  With
+    // a fractional DPR the page origin (plus the widget's own offset in the
+    // window) can land on half a device pixel, so a tile left of the zero
+    // crossing rounded one way and its right neighbour the other, leaving one
+    // device column or row of canvas between them.  Snap the page origin to a
+    // device pixel in the painter's full device mapping and place every tile
+    // at an exact device offset from it; tiles carry the DPR, so each copies
+    // 1:1 into exactly its own pixels.
+    const QTransform toDevice = painter.deviceTransform();
+    const qreal scaleX = toDevice.m11() > 0.0 ? toDevice.m11() : dpr;
+    const qreal scaleY = toDevice.m22() > 0.0 ? toDevice.m22() : dpr;
+    const qreal deviceLeft = std::floor((view.rect.left() * scaleX) + toDevice.dx() + 0.5);
+    const qreal deviceTop = std::floor((view.rect.top() * scaleY) + toDevice.dy() + 0.5);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
     for (const SurfaceEntry::Tile& tile : entry.tiles) {
-        if (tile.image.isNull()) {
-            continue;
+        if (!tile.image.isNull()) {
+            painter.drawImage(
+                QPointF((deviceLeft + tile.deviceRect.x() - toDevice.dx()) / scaleX,
+                    (deviceTop + tile.deviceRect.y() - toDevice.dy()) / scaleY),
+                tile.image);
         }
-        painter.drawImage(
-            QRectF(
-                view.rect.left() + (tile.deviceRect.x() / dpr),
-                view.rect.top() + (tile.deviceRect.y() / dpr),
-                tile.image.width() / dpr,
-                tile.image.height() / dpr),
-            tile.image);
     }
     return true;
 }
@@ -1068,19 +1226,13 @@ CanvasWidget::SurfaceEntry* CanvasWidget::EnsureSurfaceEntry(const CanvasPageVie
         EnsureVisibleTiles(entry, view, page, *visible, signature, renderBudget, deferred);
     };
 
+    // Rasters of another epoch belong to a different page (an insert, remove
+    // or reorder moved it to this index): drop them.  An in-place edit
+    // re-stamps its page's rasters as stale underlay (MarkPageStale), so those
+    // carry the current epoch and survive until fresh rasters cover the page.
+    std::erase_if(perPage.entries, [epoch](const SurfaceEntry& entry) { return entry.pageEpoch != epoch; });
     for (SurfaceEntry& entry : perPage.entries) {
-        // Entries keyed to a different page epoch came from before the page's
-        // last committed mutation (or, after an insert/remove shifted
-        // indices, from the page that previously sat at this index): they are
-        // dead weight and never match, so drop them here.
-        if (entry.pageEpoch != epoch) {
-            entry.cache = render::PageSurfaceCache {};
-            entry.tiles.clear();
-            entry.tiled = false;
-            entry.tileSignature = 0;
-            entry.pageEpoch = epoch;
-        }
-        if (entry.scale != view.scale || entry.devicePixelRatio != devicePixelRatio) {
+        if (entry.stale || entry.scale != view.scale || entry.devicePixelRatio != devicePixelRatio) {
             continue;
         }
         if (!fits) {
@@ -1782,10 +1934,13 @@ QRect CanvasWidget::SelectionDirtyRect(const SelectionBounds& bounds, std::size_
 void CanvasWidget::TrimSurfaceCache(const std::vector<std::size_t>& visiblePages) {
     // A page that left the viewport stays cached until the aggregate raster
     // bytes pass the budget, so scrolling back to a nearby page blits instead
-    // of re-rendering.  Visible pages keep their current-scale entries; stale
-    // scale/DPR entries survive while a zoom session still uses them as
-    // snapshots, and a page without a current-scale full raster (tiled, or its
-    // render deferred) keeps its newest full raster as snapshot and backdrop.
+    // of re-rendering.  A visible page keeps every raster it has until its
+    // fresh current-scale raster covers the viewport: the other ones are what
+    // pending tiles and a deferred render paint from, so dropping them early
+    // would turn a sharp region blurry (or blank) for the frames in between.
+    // Once covered it keeps that raster plus, when tiled, its best full raster
+    // (snapshot and backdrop).  A zoom session keeps everything.
+    const Document& document = controller_.DocumentRef();
     if (!zoomSession_.has_value()) {
         for (const std::size_t pageIndex : visiblePages) {
             const auto page = surfaces_.find(pageIndex);
@@ -1793,22 +1948,24 @@ void CanvasWidget::TrimSurfaceCache(const std::vector<std::size_t>& visiblePages
                 continue;
             }
             const CanvasPageView view = CalculatePageView(pageIndex);
+            const SurfaceEntry* current = FindSurfaceEntry(pageIndex, view.scale, cachedDevicePixelRatio_);
+            if (current == nullptr || !EntryCovers(*current, view, document.PageAt(pageIndex), rect())) {
+                continue;
+            }
+            const SurfaceEntry* backdrop = current->tiled ? BestFullSurfaceEntry(pageIndex) : nullptr;
+            // remove_if tests each element in its original slot, so the kept
+            // entries' addresses identify them.
             std::vector<SurfaceEntry>& entries = page->second.entries;
-            const auto currentScale = [&](const SurfaceEntry& entry) {
-                return std::abs(entry.scale - view.scale) <= 0.0001f
-                    && std::abs(entry.devicePixelRatio - cachedDevicePixelRatio_) <= 0.0001f;
-            };
-            const bool currentFull = std::any_of(entries.begin(), entries.end(),
-                [&currentScale](const SurfaceEntry& entry) {
-                    return currentScale(entry) && !entry.tiled && !entry.cache.image.isNull();
-                });
-            const SurfaceEntry* backdrop = currentFull ? nullptr : NewestFullSurfaceEntry(pageIndex);
-            // remove_if tests each element in its original slot, so the
-            // backdrop's address identifies it.
             entries.erase(std::remove_if(entries.begin(), entries.end(),
-                [&currentScale, backdrop](const SurfaceEntry& entry) {
-                    return !currentScale(entry) && &entry != backdrop;
+                [current, backdrop](const SurfaceEntry& entry) {
+                    return &entry != current && &entry != backdrop;
                 }), entries.end());
+        }
+    }
+    // Stale underlay only serves a visible page.
+    for (auto& [pageIndex, page] : surfaces_) {
+        if (std::find(visiblePages.begin(), visiblePages.end(), pageIndex) == visiblePages.end()) {
+            std::erase_if(page.entries, [](const SurfaceEntry& entry) { return entry.stale; });
         }
     }
 
@@ -1890,9 +2047,9 @@ void CanvasWidget::NotifyDocumentChanged() {
     // Transient overlays the old blanket repaint used to erase implicitly: a
     // commit from another view aborts this view's pending stroke and page
     // gesture in the controller, and their pixels can sit outside every page
-    // the commit changed.  This view's own stroke commit reports its stroke
-    // itself (committingPageIndex_), so only an aborted preview is erased here.
-    if (!committingPageIndex_.has_value()
+    // the commit changed.  This view's own commit path reports its stroke
+    // itself (committingPages_), so only an aborted preview is erased here.
+    if (committingPages_.empty()
         && controller_.PendingStroke() == nullptr && !liveStroke_.points.empty()) {
         overlayDirty += StrokeDirtyRect(liveStrokePage_, liveStroke_.points, liveStrokeWidth_);
         ResetStrokeLayer();
@@ -1947,6 +2104,26 @@ void CanvasWidget::NotifyDocumentChanged() {
         const Page& page = document->PageAt(index);
         knownPageSizes_[index] = { page.width, page.height };
     }
+    // A page edited in place (same slot, new epoch, its old epoch gone from
+    // the document) keeps its rasters as stale underlay until fresh ones cover
+    // it.  A reorder moves epochs between slots, and an insert/remove changes
+    // the layout; those rasters describe another page and are dropped on the
+    // next paint.  Pages this view is committing itself re-stamp their own.
+    std::vector<std::uint64_t> epochs(pageCount);
+    for (std::size_t index = 0; index < pageCount; ++index) {
+        epochs[index] = document->PageEpoch(index);
+    }
+    if (!layoutChanged && knownPageEpochs_.size() == pageCount) {
+        for (std::size_t index = 0; index < pageCount; ++index) {
+            const std::uint64_t before = knownPageEpochs_[index];
+            if (epochs[index] != before
+                && std::find(committingPages_.begin(), committingPages_.end(), index) == committingPages_.end()
+                && std::find(epochs.begin(), epochs.end(), before) == epochs.end()) {
+                MarkPageStale(index, before, epochs[index]);
+            }
+        }
+    }
+    knownPageEpochs_ = std::move(epochs);
     if (layoutChanged) {
         InvalidatePageLayout();
     }
@@ -1980,8 +2157,8 @@ void CanvasWidget::NotifyDocumentChanged() {
             || !view.rect.intersects(widgetRect)) {
             continue;
         }
-        if (committingPageIndex_.has_value() && *committingPageIndex_ == view.pageIndex) {
-            // This view's own stroke commit reports only the stroke's pixels.
+        if (std::find(committingPages_.begin(), committingPages_.end(), view.pageIndex) != committingPages_.end()) {
+            // This view's own commit reports the pixels it changed.
             continue;
         }
         if (FindSurfaceEntry(view.pageIndex, view.scale, devicePixelRatio) != nullptr) {
@@ -2130,7 +2307,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         // PendingStrokePage() is 0 without a stroke, so test the stroke too.
         const bool liveStrokeOnPage = controller_.PendingStroke() != nullptr
             && controller_.PendingStrokePage() == view.pageIndex;
-        if (zoomSession_.has_value() && !liveStrokeOnPage && NewestFullSurfaceEntry(view.pageIndex) != nullptr) {
+        if (zoomSession_.has_value() && !liveStrokeOnPage && BestFullSurfaceEntry(view.pageIndex) != nullptr) {
             continue;
         }
         const QRectF visible = view.rect.intersected(clip);
@@ -2252,7 +2429,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
                 entry = FindSurfaceEntry(view.pageIndex, view.scale, cachedDevicePixelRatio_);
             }
             if (entry == nullptr) {
-                entry = NewestFullSurfaceEntry(view.pageIndex);
+                entry = BestFullSurfaceEntry(view.pageIndex);
             }
         } else if (zoomSession_.has_value() && !liveStrokeOnPage) {
             // Zoom snapshot: reuse the newest raster (drawn scaled) until the
@@ -2317,12 +2494,10 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             }
         } else if (entry != nullptr && BlitSurface(painter, view, *entry, event->rect())) {
             // Cached raster blitted 1:1 (full surface or visible tiles).
-        } else if (SurfaceEntry* snapshot = NewestFullSurfaceEntry(view.pageIndex); snapshot != nullptr) {
-            // No raster at this scale yet (deferred replacement or a zoom
-            // session's first frame): reuse the newest snapshot, resampled,
-            // with a tiled view's sharper tiles stretched on top.
-            painter.drawImage(view.rect, snapshot->cache.image);
-            PaintStaleTiles(painter, view);
+        } else if (PaintUnderlay(painter, view, nullptr)) {
+            // No fresh raster at this scale yet (deferred replacement, a zoom
+            // session, or an edit whose re-render is pending): the page's other
+            // rasters, resampled, with the sharpest on top.
         } else {
             // Nothing cached at any scale: paint the page vector-live.  This is
             // bounded memory; the pre-pass's deferred render replaces it.
@@ -4865,9 +5040,9 @@ void CanvasWidget::CommitStroke() {
     // changes the stroke's pixels, so NotifyDocumentChanged must leave this
     // page to the stroke damage; every other view still sees the stale epoch
     // and damages its page rect.
-    committingPageIndex_ = pageIndex;
+    committingPages_.assign(1, pageIndex);
     controller_.EndStroke();
-    committingPageIndex_.reset();
+    committingPages_.clear();
     ResetStrokeLayer();
     liveStroke_ = InkPath {};
     const CanvasPageView view = CalculatePageView(pageIndex);
@@ -4952,21 +5127,25 @@ void CanvasWidget::CommitStroke() {
             if (tile.image.size() != tile.deviceRect.size()) {
                 return false;
             }
+            // Device-pixel placement: tiles carry the DPR, so paint at 1.
+            const qreal tileDpr = tile.image.devicePixelRatio();
+            tile.image.setDevicePixelRatio(1.0);
             QPainter tilePainter(&tile.image);
             tilePainter.setRenderHint(QPainter::Antialiasing, true);
             tilePainter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             tilePainter.translate(-tile.deviceRect.x(), -tile.deviceRect.y());
             render::PaintStrokePreview(tilePainter, committed, deviceParams, 1.0f);
             tilePainter.end();
+            tile.image.setDevicePixelRatio(tileDpr);
         }
         entry.tileSignature = postCommitSignature;
         return true;
     };
-    bool composited = false;
     if (hasPending && view.valid) {
         if (const auto pageSurfaces = surfaces_.find(pageIndex); pageSurfaces != surfaces_.end()) {
             for (SurfaceEntry& candidate : pageSurfaces->second.entries) {
-                if (candidate.pageEpoch != epochBeforeCommit || candidate.devicePixelRatio != devicePixelRatio
+                if (candidate.stale || candidate.pageEpoch != epochBeforeCommit
+                    || candidate.devicePixelRatio != devicePixelRatio
                     || !(candidate.cache.valid || candidate.tiled)) {
                     continue;
                 }
@@ -4975,21 +5154,16 @@ void CanvasWidget::CommitStroke() {
                     // composited raster stays the entry for this page instead
                     // of being dropped on the next paint (a full re-render of
                     // a dense page would stall the stroke the user is already
-                    // drawing).  A raster that could not take the composite
-                    // keeps the old epoch and is re-rendered on demand.
+                    // drawing).
                     candidate.pageEpoch = document.PageEpoch(pageIndex);
-                    composited = true;
                 }
             }
         }
     }
-    if (!composited) {
-        // No reusable raster to composite into: drop the page's surfaces so
-        // the next paint re-renders them.
-        const auto page = surfaces_.find(pageIndex);
-        if (page != surfaces_.end()) {
-            surfaces_.erase(page);
-        }
+    // A raster that could not take the composite stays as stale underlay
+    // while its replacement renders.
+    if (const std::uint64_t epochAfter = document.PageEpoch(pageIndex); epochAfter != epochBeforeCommit) {
+        MarkPageStale(pageIndex, epochBeforeCommit, epochAfter);
     }
     // Only the stroke's pixels changed.
     MarkTransientDirty(strokeDirty);
@@ -5767,16 +5941,33 @@ void CanvasWidget::CommitErase(const std::vector<ObjectRef>& pending) {
     // outlive the gesture.
     QRegion dirty;
     const Document& document = controller_.DocumentRef();
+    // Per touched page: its epoch before the commit and the page-space union
+    // of the erased objects, measured while they still exist.
+    struct ErasedPage {
+        std::size_t pageIndex = 0;
+        std::uint64_t epochBefore = 0;
+        QRectF region;
+    };
+    std::vector<ErasedPage> erased;
     for (const ObjectRef& object : pending) {
         if (object.pageIndex >= document.PageCount()) {
             continue;
         }
-        const CanvasPageView view = CalculatePageView(object.pageIndex);
-        if (!view.valid) {
-            continue;
+        auto page = std::find_if(erased.begin(), erased.end(),
+            [&object](const ErasedPage& candidate) { return candidate.pageIndex == object.pageIndex; });
+        if (page == erased.end()) {
+            erased.push_back(ErasedPage { object.pageIndex, document.PageEpoch(object.pageIndex), QRectF() });
+            page = std::prev(erased.end());
         }
         const std::optional<QRectF> bounds = PendingEraseObjectBounds(object.pageIndex, object);
         if (!bounds.has_value()) {
+            continue;
+        }
+        // The bounds include the pen half-width; smoothing can bow a path
+        // slightly past them, as in CommitStroke.
+        page->region |= bounds->adjusted(-4.0, -4.0, 4.0, 4.0);
+        const CanvasPageView view = CalculatePageView(object.pageIndex);
+        if (!view.valid) {
             continue;
         }
         const QRect device = PendingEraseDeviceRect(view, document.PageAt(object.pageIndex), *bounds);
@@ -5785,20 +5976,30 @@ void CanvasWidget::CommitErase(const std::vector<ObjectRef>& pending) {
         }
     }
     // The controller records the whole drag, including pages other than the
-    // one under the pointer, as one history action; this view only has to drop
-    // the surfaces of the pages it touched.
-    std::vector<std::size_t> pages;
-    pages.reserve(pending.size());
-    for (const ObjectRef& object : pending) {
-        pages.push_back(object.pageIndex);
-    }
-    std::sort(pages.begin(), pages.end());
-    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    // one under the pointer, as one history action.  This view re-renders the
+    // erased region into each touched page's cached rasters instead of
+    // dropping them: dropping re-rendered every visible tile of the page under
+    // the per-paint budget and showed holes while the rest were deferred.
     if (!pending.empty()) {
+        committingPages_.clear();
+        for (const ErasedPage& page : erased) {
+            committingPages_.push_back(page.pageIndex);
+        }
         controller_.CommitErase(pending);
+        committingPages_.clear();
     }
-    for (const std::size_t pageIndex : pages) {
-        surfaces_.erase(pageIndex);
+    for (const ErasedPage& page : erased) {
+        const std::uint64_t epochAfter = document.PageEpoch(page.pageIndex);
+        if (epochAfter == page.epochBefore) {
+            continue;
+        }
+        PatchPageRasters(page.pageIndex, page.epochBefore, page.region);
+        MarkPageStale(page.pageIndex, page.epochBefore, epochAfter);
+        if (const CanvasPageView view = CalculatePageView(page.pageIndex);
+            view.valid && FindSurfaceEntry(page.pageIndex, view.scale, cachedDevicePixelRatio_) == nullptr) {
+            // No raster at this scale took the patch: the page re-renders.
+            dirty += view.rect.toAlignedRect().intersected(rect());
+        }
     }
     ReleasePendingErase();
     if (dirty.isEmpty()) {

@@ -1485,6 +1485,110 @@ int main(int argc, char** argv) {
         Check(zoomController.DocumentRef().PageAt(0).strokes.size() == 1U, "the tiled-zoom stroke committed");
         Check(rendersOverTicks(-1) == 0U, "a stroke committed on a tiled page keeps its zoom backdrop");
     }
+    // (k) Erasing on a tiled page re-renders only the erased region into the
+    // cached tiles and backdrop (no page re-render), and the result matches a
+    // cold render of the same view.  (l) An edit whose replacement tiles do
+    // not fit one paint's budget never shows a hole: the first paint after it
+    // draws the page's previous rasters under the tiles it could render.
+    {
+        cnote::AppManager eraseManager;
+        cnote::qt::QtDocumentController eraseController(eraseManager);
+        eraseController.NewBlankDocument();
+        const auto showAtMaxZoom = [](ui::CanvasWidget& view) {
+            view.resize(1400, 1400);
+            view.show();
+            view.SetZoom(ui::CanvasWidget::kMaxZoom);
+            view.CenterOnPage(0);
+            Pump(300);
+            view.repaint();
+            Pump(100);
+        };
+        ui::CanvasWidget eraseCanvas(eraseController);
+        // The app's SessionChanged wiring (QtMainWindow): commits and undo
+        // reach the canvas through NotifyDocumentChanged.
+        QObject::connect(&eraseController, &cnote::qt::QtDocumentController::SessionChanged,
+            &eraseCanvas, [&eraseCanvas]() { eraseCanvas.NotifyDocumentChanged(); });
+        eraseCanvas.NotifyDocumentChanged();
+        eraseCanvas.SetTool(ui::Tool::Draw);
+        showAtMaxZoom(eraseCanvas);
+        const QPointF middle = QRectF(eraseCanvas.rect()).center();
+        for (int index = 0; index < 4; ++index) {
+            const QPointF offset(0.0, -90.0 + (index * 60.0));
+            SendMouse(eraseCanvas, QEvent::MouseButtonPress, middle + offset + QPointF(-200.0, 0.0),
+                Qt::LeftButton, Qt::LeftButton);
+            SendMouse(eraseCanvas, QEvent::MouseMove, middle + offset + QPointF(200.0, 10.0),
+                Qt::NoButton, Qt::LeftButton);
+            SendMouse(eraseCanvas, QEvent::MouseButtonRelease, middle + offset + QPointF(200.0, 10.0),
+                Qt::LeftButton, Qt::NoButton);
+        }
+        Pump(100);
+        eraseCanvas.repaint();
+        Check(eraseCanvas.CachedTileCount() > 0U, "erase probe: the page is tiled");
+        const std::uint64_t rendersBeforeErase = eraseCanvas.SurfaceRenderCount();
+        const std::uint64_t patchesBeforeErase = eraseCanvas.SurfacePatchCount();
+        eraseCanvas.SetTool(ui::Tool::Erase);
+        SendMouse(eraseCanvas, QEvent::MouseButtonPress, middle + QPointF(-40.0, -120.0), Qt::LeftButton, Qt::LeftButton);
+        SendMouse(eraseCanvas, QEvent::MouseMove, middle + QPointF(-40.0, -50.0), Qt::NoButton, Qt::LeftButton);
+        SendMouse(eraseCanvas, QEvent::MouseButtonRelease, middle + QPointF(-40.0, -50.0), Qt::LeftButton, Qt::NoButton);
+        // Let the eraser trail fade before comparing pixels.
+        Pump(1200);
+        eraseCanvas.repaint();
+        Check(eraseController.DocumentRef().PageAt(0).strokes.size() < 4U, "erase probe: the drag erased ink");
+        Check(eraseCanvas.SurfaceRenderCount() == rendersBeforeErase,
+            "an erase on a tiled page re-renders no tile or backdrop");
+        Check(eraseCanvas.SurfacePatchCount() > patchesBeforeErase,
+            "an erase on a tiled page patches the erased region into the cached rasters");
+        const QImage patched = eraseCanvas.grab().toImage();
+        ui::CanvasWidget coldCanvas(eraseController);
+        showAtMaxZoom(coldCanvas);
+        const QImage cold = coldCanvas.grab().toImage();
+        int differing = 0;
+        if (patched.size() == cold.size()) {
+            for (int y = 0; y < cold.height(); ++y) {
+                for (int x = 0; x < cold.width(); ++x) {
+                    differing += patched.pixel(x, y) != cold.pixel(x, y) ? 1 : 0;
+                }
+            }
+        }
+        std::printf("ERASE-PATCH differing=%d\n", differing);
+        Check(patched.size() == cold.size() && differing == 0,
+            "the patched tiles match a cold render of the erased page");
+        coldCanvas.hide();
+
+        // (l) Undo bumps the page epoch with no patch: every tile re-renders.
+        Check(eraseController.Undo(), "no-hole probe: undo restores the erased ink");
+        const double dpr = eraseCanvas.devicePixelRatioF();
+        // Canvas-colored device pixels inside the page (inset past its border).
+        const auto canvasInsidePage = [&eraseCanvas, dpr](const QImage& frame) {
+            const ui::CanvasPageView pageView = eraseCanvas.CalculatePageView(0);
+            const QRect pageDevice = QRectF(pageView.rect.topLeft() * dpr, pageView.rect.bottomRight() * dpr)
+                .toAlignedRect().adjusted(2, 2, -2, -2).intersected(frame.rect());
+            int count = 0;
+            for (int y = pageDevice.top(); y <= pageDevice.bottom(); ++y) {
+                for (int x = pageDevice.left(); x <= pageDevice.right(); ++x) {
+                    count += (frame.pixel(x, y) & 0xFFFFFFU) == 0x161A21U ? 1 : 0;
+                }
+            }
+            return count;
+        };
+        const int holes = canvasInsidePage(eraseCanvas.grab().toImage());
+        std::printf("NO-HOLE lastPaintBytes=%zu holes=%d\n", eraseCanvas.LastPaintSurfaceBytes(), holes);
+        Check(holes == 0, "the first paint after an edit shows no canvas through the page");
+
+        // Tiles meet without a seam wherever the page origin falls between
+        // device pixels: a fractional DPR puts it on a half pixel for some
+        // pans, and adjacent tiles straddling the zero crossing used to round
+        // apart and leave a device column/row of canvas between them.
+        int seams = 0;
+        for (int step = 0; step < 4; ++step) {
+            eraseCanvas.PanBy(QPointF(1.0, 1.0));
+            Pump(50);
+            eraseCanvas.grab();
+            seams += canvasInsidePage(eraseCanvas.grab().toImage());
+        }
+        std::printf("TILE-SEAMS seams=%d\n", seams);
+        Check(seams == 0, "adjacent tiles leave no canvas seam at any sub-pixel page origin");
+    }
     {
         cnote::AppManager nearbyManager;
         cnote::qt::QtDocumentController nearbyController(nearbyManager);
