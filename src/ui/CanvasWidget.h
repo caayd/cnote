@@ -297,6 +297,13 @@ public:
     // The actual QPaintEvent region of the most recent paint: the check that a
     // narrowed request reached the widget, not only the dirty-rect arithmetic.
     [[nodiscard]] QRegion LastPaintRegion() const { return lastPaintRegion_; }
+    // Page-layout cache diagnostics (PERF-003): how many times the cached
+    // document-space placement was rebuilt, and how many layout entries view
+    // lookups have touched (derived views + binary-search probes + rebuilt
+    // pages).  After a warm layout, a pointer sample or a paint touches a
+    // logarithmic handful of entries, independent of the page count.
+    [[nodiscard]] std::uint64_t PageLayoutBuildCount() const { return pageLayoutBuilds_; }
+    [[nodiscard]] std::uint64_t PageLayoutWorkCount() const { return pageLayoutWork_; }
     // Overlay work diagnostics: how many times the live LaTeX source was
     // parsed (source/style changes, not paints) and how many times overlay
     // mask/geometry placement ran (geometry changes and content edits, not
@@ -711,6 +718,50 @@ private:
     // Reference MaximizedCanvasWidthForZoom (Viewport.cpp:36-52): the fit scale
     // is derived from the monitor work area, not from the window/canvas width.
     [[nodiscard]] float ZoomReferenceCanvasWidth() const;
+
+    // Cached document-space page layout (PERF-003): each page's placement at
+    // the current zoom and layout width, without pan.  A view adds the rounded
+    // pan to its cached offsets, so a one-page lookup derives one view and a
+    // paint derives only the pages in the visible index range; the old code
+    // rebuilt every page view for every pointer sample, focus sync and paint.
+    // Invalidated by NotifyDocumentChanged on a session swap, page count or
+    // page-size change; the key catches zoom, canvas width/position and the
+    // monitor work-area width.
+    struct PageLayoutEntry {
+        float left = 0.0f;    // page left before pan (already rounded)
+        float top = 0.0f;     // page top before pan
+        float bottom = 0.0f;  // top + rendered height
+        int width = 0;
+        int height = 0;
+        bool valid = false;
+    };
+    struct PageLayout {
+        bool valid = false;
+        float zoom = 0.0f;
+        qreal canvasLeft = 0.0;
+        qreal canvasTop = 0.0;
+        qreal canvasWidth = 0.0;
+        float referenceWidth = 0.0f;
+        float scale = 1.0f;
+        float widestPage = 1.0f;
+        // Sum of the pages' page-unit heights, in document order (the pan
+        // clamp uses it instead of rescanning the document per scroll frame).
+        float totalPageHeight = 0.0f;
+        std::vector<PageLayoutEntry> entries;
+    };
+    mutable PageLayout pageLayout_;
+    mutable std::uint64_t pageLayoutBuilds_ = 0;
+    mutable std::uint64_t pageLayoutWork_ = 0;
+    [[nodiscard]] const PageLayout& EnsurePageLayout() const;
+    void InvalidatePageLayout();
+    [[nodiscard]] CanvasPageView PageViewAt(const PageLayout& layout, std::size_t index) const;
+    // Half-open range of pages whose vertical span meets [top, bottom], found
+    // by binary search over the cached offsets.
+    struct PageIndexRange {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+    [[nodiscard]] PageIndexRange PageRangeForVertical(qreal top, qreal bottom) const;
 
     // Overlay plumbing.
     void EnsureTextEditor();

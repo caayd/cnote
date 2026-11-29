@@ -121,6 +121,7 @@ public:
     // --- selection and object-gesture surface (ui::CanvasController) --------
     [[nodiscard]] bool HasSelection() const override;
     [[nodiscard]] const ui::PageSelection& SelectionFor(std::size_t pageIndex) const override;
+    [[nodiscard]] const std::map<std::size_t, ui::PageSelection>& Selections() const override;
     void ClearSelection() override;
     void AddObjectToSelection(const ui::ObjectRef& object) override;
     void SelectObjects(std::size_t pageIndex, ui::PageSelection selection) override;

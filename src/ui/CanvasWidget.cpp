@@ -262,7 +262,9 @@ void CanvasWidget::BeginZoomSession(const QPointF& anchor) {
     // margin or an open wheel's centre still anchors the zoom.
     std::optional<CanvasPageView> best;
     float bestDistance = 0.0f;
-    for (const CanvasPageView& view : CalculatePageViews()) {
+    const PageLayout& layout = EnsurePageLayout();
+    for (std::size_t index = 0; index < layout.entries.size(); ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         if (!view.valid) {
             continue;
         }
@@ -360,7 +362,8 @@ QRectF CanvasWidget::VisibleCanvasRect() const {
 
 void CanvasWidget::ClampViewportPan() {
     const Document& document = controller_.DocumentRef();
-    if (document.PageCount() == 0U) {
+    const std::size_t pageCount = document.PageCount();
+    if (pageCount == 0U) {
         return;
     }
 
@@ -368,19 +371,12 @@ void CanvasWidget::ClampViewportPan() {
     const float canvasWidth = std::max(1.0f, static_cast<float>(canvasRect.width()));
     const float canvasHeight = std::max(1.0f, static_cast<float>(canvasRect.height()));
 
-    float widestPage = 1.0f;
-    float totalPageHeight = 0.0f;
-    for (std::size_t index = 0; index < document.PageCount(); ++index) {
-        const Page& page = document.PageAt(index);
-        widestPage = std::max(widestPage, page.width);
-        totalPageHeight += page.height;
-    }
-
-    const float fitScale = (ZoomReferenceCanvasWidth() - static_cast<float>(kZoomReferenceInset)) / widestPage;
-    const float scale = std::max(kMinimumPageScale, fitScale * zoom_);
-    const float scaledDocumentWidth = widestPage * scale;
-    const float scaledDocumentHeight = (totalPageHeight * scale)
-        + static_cast<float>(std::max<std::size_t>(document.PageCount() - 1U, 0U) * kPageGap);
+    // The widest page and the document height are part of the cached page
+    // layout, so a scroll frame no longer walks every page (PERF-003).
+    const PageLayout& layout = EnsurePageLayout();
+    const float scaledDocumentWidth = layout.widestPage * layout.scale;
+    const float scaledDocumentHeight = (layout.totalPageHeight * layout.scale)
+        + static_cast<float>(std::max<std::size_t>(pageCount - 1U, 0U) * kPageGap);
     const float canvasCenterX = static_cast<float>(canvasRect.left()) + (canvasWidth / 2.0f);
     const float documentLeft = canvasCenterX - (scaledDocumentWidth * 0.5f);
     const float documentTop = static_cast<float>(canvasRect.top()) + static_cast<float>(kTopInset);
@@ -414,10 +410,10 @@ void CanvasWidget::SyncFocusedPage() {
     std::optional<std::size_t> best;
     qreal bestArea = 0.0;
     qreal bestDistance = 0.0;
-    for (const CanvasPageView& view : CalculatePageViews()) {
-        if (view.rect.top() >= canvasRect.bottom()) {
-            break;  // pages stack top to bottom: the rest are below the canvas
-        }
+    const PageLayout& layout = EnsurePageLayout();
+    const PageIndexRange range = PageRangeForVertical(canvasRect.top(), canvasRect.bottom());
+    for (std::size_t index = range.begin; index < range.end; ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         const QRectF visible = view.rect.intersected(canvasRect);
         const qreal area = visible.width() * visible.height();
         if (!view.valid || area <= 0.0) {
@@ -437,53 +433,144 @@ void CanvasWidget::SyncFocusedPage() {
 
 // --- geometry --------------------------------------------------------------
 
-std::vector<CanvasPageView> CanvasWidget::CalculatePageViews() const {
+const CanvasWidget::PageLayout& CanvasWidget::EnsurePageLayout() const {
     const Document& document = controller_.DocumentRef();
     const QRectF canvasRect = VisibleCanvasRect();
-    const float canvasWidth = std::max(1.0f, static_cast<float>(canvasRect.width()));
-
-    float widestPage = 1.0f;
-    for (std::size_t index = 0; index < document.PageCount(); ++index) {
-        widestPage = std::max(widestPage, document.PageAt(index).width);
+    const float referenceWidth = ZoomReferenceCanvasWidth();
+    PageLayout& layout = pageLayout_;
+    if (layout.valid
+        && layout.zoom == zoom_
+        && layout.canvasLeft == canvasRect.left()
+        && layout.canvasTop == canvasRect.top()
+        && layout.canvasWidth == canvasRect.width()
+        && layout.referenceWidth == referenceWidth
+        && layout.entries.size() == document.PageCount()) {
+        return layout;
     }
 
-    const float referenceWidth = ZoomReferenceCanvasWidth();
-    const float fitScale = (referenceWidth - static_cast<float>(kZoomReferenceInset)) / widestPage;
-    const float scale = std::max(kMinimumPageScale, fitScale * zoom_);
-    const float canvasCenterX = static_cast<float>(canvasRect.left()) + (canvasWidth / 2.0f);
-    float top = static_cast<float>(canvasRect.top()) + static_cast<float>(kTopInset)
-        + static_cast<float>(std::lround(panY_));
-
-    std::vector<CanvasPageView> views;
-    views.reserve(document.PageCount());
-    for (std::size_t index = 0; index < document.PageCount(); ++index) {
+    // Placement only: everything here is independent of the pan, which a view
+    // applies later.  Rounding stays exactly the old CalculatePageViews
+    // arithmetic: the page sizes are rounded once, the left offset is the
+    // same float subexpression, and the tops are the same float prefix.
+    const std::size_t pageCount = document.PageCount();
+    layout.valid = true;
+    layout.zoom = zoom_;
+    layout.canvasLeft = canvasRect.left();
+    layout.canvasTop = canvasRect.top();
+    layout.canvasWidth = canvasRect.width();
+    layout.referenceWidth = referenceWidth;
+    layout.widestPage = 1.0f;
+    layout.totalPageHeight = 0.0f;
+    for (std::size_t index = 0; index < pageCount; ++index) {
         const Page& page = document.PageAt(index);
-        const int pageWidth = static_cast<int>(std::lround(page.width * scale));
-        const int pageHeight = static_cast<int>(std::lround(page.height * scale));
-        const int left = static_cast<int>(std::lround(canvasCenterX - (static_cast<float>(pageWidth) / 2.0f) + panX_));
+        layout.widestPage = std::max(layout.widestPage, page.width);
+        layout.totalPageHeight += page.height;
+        ++pageLayoutWork_;
+    }
+    const float fitScale = (referenceWidth - static_cast<float>(kZoomReferenceInset)) / layout.widestPage;
+    layout.scale = std::max(kMinimumPageScale, fitScale * zoom_);
 
-        views.push_back(CanvasPageView {
-            index,
-            QRectF(static_cast<qreal>(left), static_cast<qreal>(top),
-                   static_cast<qreal>(pageWidth), static_cast<qreal>(pageHeight)),
-            scale,
-            pageWidth > 0 && pageHeight > 0,
-        });
+    const float canvasWidth = std::max(1.0f, static_cast<float>(canvasRect.width()));
+    const float canvasCenterX = static_cast<float>(canvasRect.left()) + (canvasWidth / 2.0f);
+    float top = static_cast<float>(canvasRect.top()) + static_cast<float>(kTopInset);
+    layout.entries.resize(pageCount);
+    for (std::size_t index = 0; index < pageCount; ++index) {
+        const Page& page = document.PageAt(index);
+        const int pageWidth = static_cast<int>(std::lround(page.width * layout.scale));
+        const int pageHeight = static_cast<int>(std::lround(page.height * layout.scale));
+        PageLayoutEntry& entry = layout.entries[index];
+        entry.left = canvasCenterX - (static_cast<float>(pageWidth) / 2.0f);
+        entry.top = top;
+        entry.bottom = top + static_cast<float>(pageHeight);
+        entry.width = pageWidth;
+        entry.height = pageHeight;
+        entry.valid = pageWidth > 0 && pageHeight > 0;
         top += static_cast<float>(pageHeight + kPageGap);
+        ++pageLayoutWork_;
+    }
+    ++pageLayoutBuilds_;
+    return layout;
+}
+
+void CanvasWidget::InvalidatePageLayout() {
+    pageLayout_.valid = false;
+}
+
+CanvasPageView CanvasWidget::PageViewAt(const PageLayout& layout, std::size_t index) const {
+    const PageLayoutEntry& entry = layout.entries[index];
+    ++pageLayoutWork_;
+    // The rounded pan shifts every page; left keeps the old float expression
+    // (cached center minus half width, plus the pan) so the integer is
+    // identical, tops add the same rounded pan to the cached prefix.
+    return CanvasPageView {
+        index,
+        QRectF(
+            static_cast<qreal>(std::lround(entry.left + panX_)),
+            static_cast<qreal>(entry.top) + static_cast<qreal>(std::lround(panY_)),
+            static_cast<qreal>(entry.width),
+            static_cast<qreal>(entry.height)),
+        layout.scale,
+        entry.valid,
+    };
+}
+
+CanvasWidget::PageIndexRange CanvasWidget::PageRangeForVertical(qreal top, qreal bottom) const {
+    const PageLayout& layout = EnsurePageLayout();
+    const qreal pan = static_cast<qreal>(std::lround(panY_));
+    PageIndexRange range;
+    // The cached spans are strictly increasing (every page adds its height
+    // plus the gap), so an inclusive lower bound finds the first candidate.
+    std::size_t low = 0;
+    std::size_t high = layout.entries.size();
+    while (low < high) {
+        const std::size_t mid = low + ((high - low) / 2);
+        ++pageLayoutWork_;
+        if ((static_cast<qreal>(layout.entries[mid].bottom) + pan) < top) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    range.begin = low;
+    high = layout.entries.size();
+    while (low < high) {
+        const std::size_t mid = low + ((high - low) / 2);
+        ++pageLayoutWork_;
+        if ((static_cast<qreal>(layout.entries[mid].top) + pan) <= bottom) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    range.end = low;
+    return range;
+}
+
+std::vector<CanvasPageView> CanvasWidget::CalculatePageViews() const {
+    const PageLayout& layout = EnsurePageLayout();
+    std::vector<CanvasPageView> views;
+    views.reserve(layout.entries.size());
+    for (std::size_t index = 0; index < layout.entries.size(); ++index) {
+        views.push_back(PageViewAt(layout, index));
     }
     return views;
 }
 
 CanvasPageView CanvasWidget::CalculatePageView(std::size_t pageIndex) const {
-    const std::vector<CanvasPageView> views = CalculatePageViews();
-    if (pageIndex >= views.size()) {
+    const PageLayout& layout = EnsurePageLayout();
+    if (pageIndex >= layout.entries.size()) {
         return {};
     }
-    return views[pageIndex];
+    return PageViewAt(layout, pageIndex);
 }
 
 std::optional<CanvasPageView> CanvasWidget::HitTestPageView(const QPointF& logical) const {
-    for (const CanvasPageView& view : CalculatePageViews()) {
+    // Pages stack top to bottom without overlapping, so the page under the
+    // pointer is in the binary-searched vertical range; the x test follows.
+    const PageLayout& layout = EnsurePageLayout();
+    const PageIndexRange range = PageRangeForVertical(logical.y(), logical.y());
+    for (std::size_t index = range.begin; index < range.end; ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         if (view.valid && view.rect.contains(logical)) {
             return view;
         }
@@ -1703,8 +1790,6 @@ void CanvasWidget::NotifyDocumentChanged() {
         EndGestureOverlay();
         transformSession_.reset();
     }
-    SyncFocusedPage();
-
     // Damage only what the commit can have changed.  A page count or page-size
     // change moves every page below it, and a session swap invalidates the
     // cached placement: repaint the whole widget.  Otherwise the page rasters
@@ -1712,6 +1797,9 @@ void CanvasWidget::NotifyDocumentChanged() {
     // the page's current epoch is pixel-identical (the commit composite
     // re-stamps its entry) and needs no damage; a stale page is damaged at its
     // own rect.
+    //
+    // Detect the layout change before SyncFocusedPage so the page-layout
+    // cache is invalidated first: its views must describe the new pages.
     const std::size_t pageCount = document->PageCount();
     bool layoutChanged = sessionChanged || pageCount != knownPageCount_
         || knownPageSizes_.size() != pageCount;
@@ -1732,6 +1820,10 @@ void CanvasWidget::NotifyDocumentChanged() {
         knownPageSizes_[index] = { page.width, page.height };
     }
     if (layoutChanged) {
+        InvalidatePageLayout();
+    }
+    SyncFocusedPage();
+    if (layoutChanged) {
         update();
         return;
     }
@@ -1751,9 +1843,13 @@ void CanvasWidget::NotifyDocumentChanged() {
 
     const float devicePixelRatio = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
     QRegion dirty = overlayDirty;
-    for (const CanvasPageView& view : CalculatePageViews()) {
+    const QRectF widgetRect = QRectF(rect());
+    const PageLayout& layout = EnsurePageLayout();
+    const PageIndexRange visibleRange = PageRangeForVertical(widgetRect.top(), widgetRect.bottom());
+    for (std::size_t index = visibleRange.begin; index < visibleRange.end; ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         if (!view.valid || view.pageIndex >= pageCount
-            || !view.rect.intersects(QRectF(rect()))) {
+            || !view.rect.intersects(widgetRect)) {
             continue;
         }
         if (committingPageIndex_.has_value() && *committingPageIndex_ == view.pageIndex) {
@@ -1845,13 +1941,19 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     // its bounding rect, so a mark on page 1 and another on page 5 do not
     // compose the pages between them (PERF-017).
     const QRegion paintRegion = event->region();
-    const std::vector<CanvasPageView> views = CalculatePageViews();
+    // Only pages in the widget can be painted, so the cached layout's binary
+    // search supplies the index range instead of materializing every page view
+    // (PERF-003).
+    const PageLayout& layout = EnsurePageLayout();
+    const QRectF widgetRect = QRectF(rect());
+    const PageIndexRange visibleRange = PageRangeForVertical(widgetRect.top(), widgetRect.bottom());
     // Caches are keyed to pages the user can see, not to this paint's clip: a
     // clipped repaint (live stroke segment, partial update) must never evict the
     // page raster it just drew from, or the next full paint re-renders it.
     std::vector<std::size_t> visiblePages;
-    for (const CanvasPageView& candidate : views) {
-        if (candidate.valid && candidate.rect.intersects(QRectF(rect()))) {
+    for (std::size_t index = visibleRange.begin; index < visibleRange.end; ++index) {
+        const CanvasPageView candidate = PageViewAt(layout, index);
+        if (candidate.valid && candidate.rect.intersects(widgetRect)) {
             visiblePages.push_back(candidate.pageIndex);
         }
     }
@@ -1864,13 +1966,14 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     // a deferred page paints from its newest snapshot (or vector-live) and its
     // rect is repainted on the next frame.
     struct PendingSurface {
-        const CanvasPageView* view = nullptr;
+        CanvasPageView view {};
         qreal visibleArea = 0.0;
     };
     std::vector<PendingSurface> pendingSurfaces;
     std::unordered_map<std::size_t, SurfaceEntry*> paintSurfaces;
     const std::size_t currentPage = document.CurrentPageIndex();
-    for (const CanvasPageView& view : views) {
+    for (std::size_t index = visibleRange.begin; index < visibleRange.end; ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         if (!view.valid || view.pageIndex >= document.PageCount()) {
             continue;
         }
@@ -1902,12 +2005,12 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             continue;
         }
         const QRectF visible = view.rect.intersected(clip);
-        pendingSurfaces.push_back(PendingSurface { &view, visible.width() * visible.height() });
+        pendingSurfaces.push_back(PendingSurface { view, visible.width() * visible.height() });
     }
     std::sort(pendingSurfaces.begin(), pendingSurfaces.end(),
         [currentPage](const PendingSurface& a, const PendingSurface& b) {
-            const bool aCurrent = a.view->pageIndex == currentPage;
-            const bool bCurrent = b.view->pageIndex == currentPage;
+            const bool aCurrent = a.view.pageIndex == currentPage;
+            const bool bCurrent = b.view.pageIndex == currentPage;
             if (aCurrent != bCurrent) {
                 return aCurrent;
             }
@@ -1916,19 +2019,20 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     std::size_t renderBudget = render::kSurfaceRenderBytesPerPaint;
     std::vector<QRect> deferredSurfaceRects;
     for (const PendingSurface& pending : pendingSurfaces) {
-        const Page& page = document.PageAt(pending.view->pageIndex);
+        const Page& page = document.PageAt(pending.view.pageIndex);
         bool deferred = false;
-        SurfaceEntry* entry = EnsureSurfaceEntry(*pending.view, page, event->rect(), renderBudget, deferred);
+        SurfaceEntry* entry = EnsureSurfaceEntry(pending.view, page, event->rect(), renderBudget, deferred);
         if (entry != nullptr) {
-            paintSurfaces[pending.view->pageIndex] = entry;
+            paintSurfaces[pending.view.pageIndex] = entry;
         }
         if (deferred) {
-            deferredSurfaceRects.push_back(pending.view->rect.toAlignedRect().intersected(rect()));
+            deferredSurfaceRects.push_back(pending.view.rect.toAlignedRect().intersected(rect()));
         }
         peakSurfaceBytes_ = std::max(peakSurfaceBytes_, CachedSurfaceBytes());
     }
 
-    for (const CanvasPageView& view : views) {
+    for (std::size_t index = visibleRange.begin; index < visibleRange.end; ++index) {
+        const CanvasPageView view = PageViewAt(layout, index);
         if (!view.valid || view.pageIndex >= document.PageCount()) {
             continue;
         }
@@ -3968,15 +4072,29 @@ std::optional<SelectionHit> CanvasWidget::HitTestSelectionObject(const QPointF& 
 }
 
 std::optional<TransformRequest> CanvasWidget::HitTestSelectionHandle(const QPointF& logical) const {
-    // Every visible page's selection, not only the page under the pointer:
-    // the handles hang outside the selection bounds, so they can lie off the
-    // page when the selection runs along a page edge.
-    for (const CanvasPageView& view : CalculatePageViews()) {
-        if (!view.valid) {
+    // Every page's selection, not only the page under the pointer: the handles
+    // hang outside the selection bounds, so they can lie off the page when the
+    // selection runs along a page edge, and an auto-height text box can
+    // overhang the page itself.  Selections are few, so walk the controller's
+    // selected pages and reject each by its cached bounds (clipped to the
+    // widget) instead of by the page rect or by laying out every page
+    // (PERF-003).
+    const auto& selections = controller_.Selections();
+    if (selections.empty()) {
+        return std::nullopt;
+    }
+    const PageLayout& layout = EnsurePageLayout();
+    for (const auto& entry : selections) {
+        const std::size_t pageIndex = entry.first;
+        if (pageIndex >= layout.entries.size()) {
             continue;
         }
-        const std::optional<SelectionBounds> bounds = SelectionBoundsForPage(view.pageIndex);
-        if (!bounds.has_value()) {
+        const std::optional<SelectionBounds> bounds = SelectionBoundsForPage(pageIndex);
+        if (!bounds.has_value() || SelectionDirtyRect(*bounds, pageIndex).isEmpty()) {
+            continue;
+        }
+        const CanvasPageView view = PageViewAt(layout, pageIndex);
+        if (!view.valid) {
             continue;
         }
         if (const std::optional<TransformHandle> handle = SelectionHandleAt(SelectionFrameRect(view, *bounds), logical);
@@ -3984,7 +4102,7 @@ std::optional<TransformRequest> CanvasWidget::HitTestSelectionHandle(const QPoin
             // The transform spans the whole selection on the page, so `target`
             // and `objectIndex` keep their Stroke/0 defaults and are ignored.
             TransformRequest request;
-            request.pageIndex = view.pageIndex;
+            request.pageIndex = pageIndex;
             request.handle = *handle;
             return request;
         }
@@ -6132,16 +6250,32 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         return (std::round((value * dpr) - (lineDevice * 0.5)) + (lineDevice * 0.5)) / dpr;
     };
     const auto snapPoint = [&snap](const QPointF& point) { return QPointF(snap(point.x()), snap(point.y())); };
-    for (const CanvasPageView& view : CalculatePageViews()) {
-        if (!view.valid) {
+    // Selections are few (usually one page), so both passes walk the
+    // controller's selected pages and reject each by its cached bounds against
+    // the widget instead of by the page rect: an auto-height text box can
+    // overhang its page, and the chrome must still paint while the page itself
+    // is off-screen (PERF-003).
+    const auto& selections = controller_.Selections();
+    const PageLayout& layout = EnsurePageLayout();
+    for (const auto& entry : selections) {
+        const std::size_t pageIndex = entry.first;
+        if (pageIndex >= layout.entries.size()) {
             continue;
         }
-        const SelectionOutlines& selected = SelectionOutlinesForPage(view.pageIndex);
+        const SelectionOutlines& selected = SelectionOutlinesForPage(pageIndex);
         const std::vector<std::array<Vec2, 4>>& outlines = selected.outlines;
         if (!selected.bounds.has_value()) {
             continue;
         }
-        paintedSelectionDirty_ += SelectionDirtyRect(*selected.bounds, view.pageIndex);
+        const QRect dirty = SelectionDirtyRect(*selected.bounds, pageIndex);
+        if (dirty.isEmpty()) {
+            continue;
+        }
+        const CanvasPageView view = PageViewAt(layout, pageIndex);
+        if (!view.valid) {
+            continue;
+        }
+        paintedSelectionDirty_ += dirty;
         const QRectF frame = SelectionFrameRect(view, *selected.bounds);
 
         painter.setBrush(Qt::NoBrush);
@@ -6175,20 +6309,33 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
     // committed boxes paint translucent over the text; a pdf text drag paints
     // the live range instead of the marquee.
     const QColor pdfHighlight(64, 150, 255, 96);
-    for (const CanvasPageView& view : CalculatePageViews()) {
-        if (!view.valid || view.scale <= 0.0f) {
-            continue;
+    const QRectF widgetRect(rect());
+    // A live PDF text drag has not committed its selection yet, so its page is
+    // not in the controller's selection map; paint it in addition to the
+    // committed pages.
+    std::size_t livePdfPage = 0;
+    bool hasLivePdfPage = false;
+    if (selection_.mode == SelectionGesture::Mode::PdfText && selection_.pdfPage.has_value()) {
+        livePdfPage = *selection_.pdfPage;
+        hasLivePdfPage = true;
+    }
+    const auto paintPdfPage = [&](std::size_t pageIndex) {
+        if (pageIndex >= layout.entries.size()) {
+            return;
         }
-        const PageSelection& selection = controller_.SelectionFor(view.pageIndex);
+        const PageSelection& selection = controller_.SelectionFor(pageIndex);
         const bool hasCommitted = !selection.pdfText.empty();
-        const bool showLive = selection_.mode == SelectionGesture::Mode::PdfText
-            && selection_.pdfPage.has_value() && *selection_.pdfPage == view.pageIndex;
+        const bool showLive = hasLivePdfPage && livePdfPage == pageIndex;
         if (!hasCommitted && !showLive) {
-            continue;
+            return;
+        }
+        const CanvasPageView view = PageViewAt(layout, pageIndex);
+        if (!view.valid || view.scale <= 0.0f || !view.rect.intersects(widgetRect)) {
+            return;
         }
         paintedSelectionDirty_ += view.rect.toAlignedRect().intersected(rect());
         const Document& document = controller_.DocumentRef();
-        const Page& page = document.PageAt(view.pageIndex);
+        const Page& page = document.PageAt(pageIndex);
         // Padding shrinks with zoom like the reference's 0.75 / scale; the
         // damage region uses the same rect helper as this fill.
         const auto paintBox = [&](const PdfTextCharBox& box) {
@@ -6204,7 +6351,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
             }
         }
         if (!showLive) {
-            continue;
+            return;
         }
         // The pointer sample already resolved the range; paint reads it instead
         // of scanning the char boxes again (the anchor index is scanned once
@@ -6212,12 +6359,18 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         // a zoom between samples invalidates only the points that changed.
         SyncPdfTextDragRange(selection_, &view);
         if (!selection_.pdfRangeValid || selection_.pdfBoxes == nullptr) {
-            continue;
+            return;
         }
         const std::vector<PdfTextCharBox>& boxes = *selection_.pdfBoxes;
         for (std::size_t index = selection_.pdfFirstIndex; index <= selection_.pdfLastIndex; ++index) {
             paintBox(boxes[index]);
         }
+    };
+    for (const auto& entry : selections) {
+        paintPdfPage(entry.first);
+    }
+    if (hasLivePdfPage && selections.find(livePdfPage) == selections.end()) {
+        paintPdfPage(livePdfPage);
     }
 
     // Live marquee / lasso, Excalidraw's selection box: a solid 1 px outline

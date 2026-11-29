@@ -143,6 +143,96 @@ void TypeText(QWidget& widget, const QString& text) {
     }
 }
 
+// --- PERF-003 page-layout parity oracle ------------------------------------
+//
+// The pre-cache CanvasWidget::CalculatePageViews, kept verbatim (same float
+// expressions, same integer rounding) so a long document at several zooms and
+// fractional pans can be compared view for view.  The cached layout must
+// reproduce every CanvasPageView exactly.
+struct ReferencePageView {
+    std::size_t pageIndex = 0;
+    QRectF rect {};
+    float scale = 1.0f;
+    bool valid = false;
+};
+
+std::vector<ReferencePageView> ReferencePageViews(
+    const cnote::Document& document, const QRectF& canvasRect, float zoom,
+    float panX, float panY, float referenceWidth) {
+    const float canvasWidth = std::max(1.0f, static_cast<float>(canvasRect.width()));
+    float widestPage = 1.0f;
+    for (std::size_t index = 0; index < document.PageCount(); ++index) {
+        widestPage = std::max(widestPage, document.PageAt(index).width);
+    }
+    const float fitScale =
+        (referenceWidth - static_cast<float>(ui::CanvasWidget::kZoomReferenceInset)) / widestPage;
+    // kMinimumPageScale, kept out of the public header.
+    const float scale = std::max(0.1f, fitScale * zoom);
+    const float canvasCenterX = static_cast<float>(canvasRect.left()) + (canvasWidth / 2.0f);
+    float top = static_cast<float>(canvasRect.top()) + static_cast<float>(ui::CanvasWidget::kTopInset)
+        + static_cast<float>(std::lround(panY));
+
+    std::vector<ReferencePageView> views;
+    views.reserve(document.PageCount());
+    for (std::size_t index = 0; index < document.PageCount(); ++index) {
+        const cnote::Page& page = document.PageAt(index);
+        const int pageWidth = static_cast<int>(std::lround(page.width * scale));
+        const int pageHeight = static_cast<int>(std::lround(page.height * scale));
+        const int left = static_cast<int>(
+            std::lround(canvasCenterX - (static_cast<float>(pageWidth) / 2.0f) + panX));
+        views.push_back(ReferencePageView {
+            index,
+            QRectF(static_cast<qreal>(left), static_cast<qreal>(top),
+                static_cast<qreal>(pageWidth), static_cast<qreal>(pageHeight)),
+            scale,
+            pageWidth > 0 && pageHeight > 0,
+        });
+        top += static_cast<float>(pageHeight + ui::CanvasWidget::kPageGap);
+    }
+    return views;
+}
+
+bool SamePageView(const ui::CanvasPageView& actual, const ReferencePageView& expected,
+    std::size_t index, std::string* detail) {
+    if (actual.pageIndex == expected.pageIndex && actual.rect == expected.rect
+        && actual.scale == expected.scale && actual.valid == expected.valid) {
+        return true;
+    }
+    char buffer[256] = {};
+    std::snprintf(buffer, sizeof(buffer),
+        "page %zu actual=(%.4f,%.4f %.4fx%.4f scale=%.6f valid=%d) "
+        "expected=(%.4f,%.4f %.4fx%.4f scale=%.6f valid=%d)",
+        index, actual.rect.x(), actual.rect.y(), actual.rect.width(), actual.rect.height(),
+        static_cast<double>(actual.scale), actual.valid ? 1 : 0,
+        expected.rect.x(), expected.rect.y(), expected.rect.width(), expected.rect.height(),
+        static_cast<double>(expected.scale), expected.valid ? 1 : 0);
+    *detail = buffer;
+    return false;
+}
+
+// Compares every cached view with the oracle for the widget's current zoom,
+// pan and layout width.  Returns false on the first differing view.
+bool CheckPageLayoutParity(ui::CanvasWidget& canvas, const cnote::Document& document,
+    const char* label, std::string* detail) {
+    const QRectF canvasRect(canvas.rect());
+    const std::vector<ReferencePageView> expected = ReferencePageViews(
+        document, canvasRect, canvas.Zoom(), canvas.ViewportPanX(), canvas.ViewportPanY(),
+        canvas.ZoomReferenceWidth());
+    const std::vector<ui::CanvasPageView> actual = canvas.CalculatePageViews();
+    if (actual.size() != expected.size()) {
+        *detail = std::string(label) + ": view count differs";
+        return false;
+    }
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        if (!SamePageView(actual[index], expected[index], index, detail)) {
+            *detail = std::string(label) + ": " + *detail;
+            return false;
+        }
+    }
+    return true;
+}
+
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1377,7 +1467,302 @@ int main(int argc, char** argv) {
             "scrolling back to a nearby page reuses its cached raster");
     }
 
+    // --- PERF-003: cached document-space page layout ------------------------
+    //
+    // The layout cache must reproduce the pre-cache views exactly at every
+    // zoom and fractional pan in short and long documents, invalidate through
+    // the window's SessionChanged -> NotifyDocumentChanged wiring when pages
+    // are inserted, and cost O(log pages) per pointer event instead of
+    // O(pages).  The oracle above is the old implementation verbatim.
+    {
+        cnote::AppManager layoutManager;
+        cnote::qt::QtDocumentController layoutController(layoutManager);
+        layoutController.NewBlankDocument();
+        ui::CanvasWidget layoutCanvas(layoutController);
+        layoutCanvas.resize(940, 720);
+        layoutCanvas.SetTool(ui::Tool::Select);
+        layoutCanvas.show();
+        // The application wiring (QtMainWindow): every committed session change
+        // notifies the canvas, which is where a page count/size change must
+        // invalidate the cached layout.
+        QObject::connect(&layoutController, &cnote::qt::QtDocumentController::SessionChanged,
+            &layoutCanvas, [&layoutCanvas]() { layoutCanvas.NotifyDocumentChanged(); });
+        QCoreApplication::processEvents();
+
+        const float zooms[] = { 0.35f, 0.5f, 1.0f, 1.75f, 3.0f };
+        const QPointF pans[] = {
+            QPointF(0.0, 0.0),
+            QPointF(0.25, -0.75),
+            QPointF(-6.5, 3.25),
+            QPointF(31.75, -12.5),
+        };
+        const ui::NewPageDraft drafts[] = {
+            ui::NewPageDraft { 595.0f, 842.0f, 0xFFFFFFFFU },
+            ui::NewPageDraft { 842.0f, 595.0f, 0xFFF8FAFCU },
+            ui::NewPageDraft { 320.0f, 1240.0f, 0xFFFFFFFFU },
+            ui::NewPageDraft { 1240.0f, 320.0f, 0xFFFFF7EDU },
+        };
+        const std::size_t pageCounts[] = { 1U, 10U, 100U, 1000U };
+        std::size_t parityChecks = 0;
+        std::size_t parityPages = 0;
+        for (const std::size_t pageCount : pageCounts) {
+            while (layoutController.DocumentRef().PageCount() < pageCount) {
+                const std::size_t index = layoutController.DocumentRef().PageCount();
+                const ui::NewPageDraft& draft = drafts[index % (sizeof(drafts) / sizeof(drafts[0]))];
+                Check(layoutController.InsertPages(index, 1, draft) == index,
+                    "page-layout probe: page inserted at the end");
+            }
+            // Insertion went through SessionChanged, so the cache must already
+            // describe the new page count.
+            Check(layoutController.DocumentRef().PageCount() == pageCount,
+                "page-layout probe: document reached its page count");
+            for (const float zoom : zooms) {
+                layoutCanvas.SetZoom(zoom);
+                std::string detail;
+                const auto runCheck = [&](const char* what) {
+                    if (CheckPageLayoutParity(layoutCanvas, layoutController.DocumentRef(), what, &detail)) {
+                        ++parityChecks;
+                        parityPages += pageCount;
+                    } else {
+                        Check(false, detail);
+                    }
+                };
+                runCheck("page-layout parity at zoom");
+                for (const QPointF& pan : pans) {
+                    layoutCanvas.PanBy(pan);
+                    runCheck("page-layout parity after fractional pan");
+                }
+            }
+        }
+        std::printf("PAGE-LAYOUT parityChecks=%zu pagesChecked=%zu builds=%llu work=%llu\n",
+            parityChecks, parityPages,
+            static_cast<unsigned long long>(layoutCanvas.PageLayoutBuildCount()),
+            static_cast<unsigned long long>(layoutCanvas.PageLayoutWorkCount()));
+        Check(parityChecks == (sizeof(zooms) / sizeof(zooms[0])) * (1U + (sizeof(pans) / sizeof(pans[0])))
+                * (sizeof(pageCounts) / sizeof(pageCounts[0])),
+            "page-layout parity ran for every zoom, pan and page count");
+        // Repeated lookups and pans after a warm build reuse the cache.
+        const std::uint64_t buildsAfterParity = layoutCanvas.PageLayoutBuildCount();
+        for (std::size_t index = 0; index < 4U; ++index) {
+            static_cast<void>(layoutCanvas.CalculatePageView(index * 97U % 1000U));
+            static_cast<void>(layoutCanvas.HitTestPageView(QPointF(400.0, 300.0 + static_cast<qreal>(index))));
+        }
+        layoutCanvas.PanBy(QPointF(0.5, -0.5));
+        static_cast<void>(layoutCanvas.CalculatePageView(0));
+        Check(layoutCanvas.PageLayoutBuildCount() == buildsAfterParity,
+            "warm page lookups and pans reuse the cached layout");
+
+        // Hit testing must agree with the oracle's linear scan, including
+        // points in page gaps and side margins.
+        std::size_t hitProbes = 0;
+        for (int y = -30; y < layoutCanvas.height() + 30; y += 37) {
+            for (int x = -30; x < layoutCanvas.width() + 30; x += 53) {
+                const QPointF point(x, y);
+                std::optional<std::size_t> expected;
+                const std::vector<ReferencePageView> views = ReferencePageViews(
+                    layoutController.DocumentRef(), QRectF(layoutCanvas.rect()), layoutCanvas.Zoom(),
+                    layoutCanvas.ViewportPanX(), layoutCanvas.ViewportPanY(), layoutCanvas.ZoomReferenceWidth());
+                for (const ReferencePageView& view : views) {
+                    if (view.valid && view.rect.contains(point)) {
+                        expected = view.pageIndex;
+                        break;
+                    }
+                }
+                const std::optional<ui::CanvasPageView> actual = layoutCanvas.HitTestPageView(point);
+                Check(actual.has_value() == expected.has_value(),
+                    "page hit test presence matches the linear scan");
+                if (actual.has_value() && expected.has_value()) {
+                    Check(actual->pageIndex == *expected, "page hit test index matches the linear scan");
+                }
+                ++hitProbes;
+            }
+        }
+        std::printf("PAGE-HIT probes=%zu\n", hitProbes);
+        layoutCanvas.hide();
+        QCoreApplication::processEvents();
+    }
+
+    // Per-event page-view work: a pointer hover with the Select tool probes the
+    // PDF text on the page under the pointer (and, when something is selected,
+    // the selected pages' handles).  After a warm layout the work must stay a
+    // logarithmic handful at 10, 100 and 1000 pages, and no rebuild may happen.
+    {
+        std::uint64_t workPerEvent10 = 0;
+        std::uint64_t workPerEvent1000 = 0;
+        for (const std::size_t pageCount : { 10U, 100U, 1000U }) {
+            cnote::AppManager counterManager;
+            cnote::qt::QtDocumentController counterController(counterManager);
+            counterController.NewBlankDocument();
+            ui::CanvasWidget counterCanvas(counterController);
+            counterCanvas.resize(940, 720);
+            counterCanvas.SetTool(ui::Tool::Select);
+            counterCanvas.setMouseTracking(true);
+            counterCanvas.show();
+            QObject::connect(&counterController, &cnote::qt::QtDocumentController::SessionChanged,
+                &counterCanvas, [&counterCanvas]() { counterCanvas.NotifyDocumentChanged(); });
+            ui::NewPageDraft draft {};
+            while (counterController.DocumentRef().PageCount() < pageCount) {
+                counterController.InsertPages(counterController.DocumentRef().PageCount(), 1, draft);
+            }
+            counterCanvas.SetZoom(1.0f);
+            counterCanvas.CenterOnPage(0);
+            QCoreApplication::processEvents();
+            const QPointF probe = QRectF(counterCanvas.rect()).center();
+            static_cast<void>(counterCanvas.HitTestPageView(probe));  // warm the layout
+
+            const std::uint64_t buildsBefore = counterCanvas.PageLayoutBuildCount();
+            const std::uint64_t workBefore = counterCanvas.PageLayoutWorkCount();
+            constexpr int kMoves = 48;
+            for (int move = 0; move < kMoves; ++move) {
+                const QPointF at = probe + QPointF((move % 4) * 0.25, ((move / 4) % 4) * 0.25);
+                SendMouse(counterCanvas, QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton);
+            }
+            const std::uint64_t builds = counterCanvas.PageLayoutBuildCount() - buildsBefore;
+            const std::uint64_t work = counterCanvas.PageLayoutWorkCount() - workBefore;
+            const double perEvent = static_cast<double>(work) / static_cast<double>(kMoves);
+            std::printf("PAGE-EVENT pages=%zu moves=%d workPerEvent=%.2f builds=%llu\n",
+                pageCount, kMoves, perEvent, static_cast<unsigned long long>(builds));
+            Check(builds == 0U, "a pointer move does not rebuild the page layout");
+            Check(perEvent < 16.0 * (std::log2(static_cast<double>(pageCount)) + 1.0),
+                "pointer-event page-layout work is logarithmic in the page count");
+            if (pageCount == 10U) {
+                workPerEvent10 = work;
+            } else if (pageCount == 1000U) {
+                workPerEvent1000 = work;
+            }
+
+            // Before/after cost on the same fixture: the old implementation
+            // (the oracle above) materialized every page view per lookup; the
+            // new one derives one cached view.  A Select hover performs two of
+            // those lookups (PageWithPdfTextAt and HitTestSelectionHandle).
+            constexpr int kTimingIterations = 200;
+            QElapsedTimer timer;
+            double sink = 0.0;
+            timer.start();
+            for (int iteration = 0; iteration < kTimingIterations; ++iteration) {
+                const std::vector<ReferencePageView> views = ReferencePageViews(
+                    counterController.DocumentRef(), QRectF(counterCanvas.rect()), counterCanvas.Zoom(),
+                    counterCanvas.ViewportPanX(), counterCanvas.ViewportPanY(),
+                    counterCanvas.ZoomReferenceWidth());
+                for (const ReferencePageView& view : views) {
+                    sink += view.rect.top();
+                }
+            }
+            const double oldBuildUs =
+                static_cast<double>(timer.nsecsElapsed()) / 1000.0 / kTimingIterations;
+            timer.start();
+            for (int iteration = 0; iteration < kTimingIterations; ++iteration) {
+                const ui::CanvasPageView view = counterCanvas.CalculatePageView(
+                    static_cast<std::size_t>(iteration) % pageCount);
+                sink += view.rect.top();
+            }
+            const double newLookupUs =
+                static_cast<double>(timer.nsecsElapsed()) / 1000.0 / kTimingIterations;
+            timer.start();
+            for (int iteration = 0; iteration < kTimingIterations; ++iteration) {
+                const QPointF at = probe + QPointF((iteration % 4) * 0.25, ((iteration / 4) % 4) * 0.25);
+                SendMouse(counterCanvas, QEvent::MouseMove, at, Qt::NoButton, Qt::NoButton);
+            }
+            const double newMoveUs =
+                static_cast<double>(timer.nsecsElapsed()) / 1000.0 / kTimingIterations;
+            std::printf("PAGE-COST pages=%zu oldBuildUs=%.3f oldHoverUs=%.3f "
+                "newLookupUs=%.4f newHoverUs=%.3f (sink=%.1f)\n",
+                pageCount, oldBuildUs, oldBuildUs * 2.0, newLookupUs, newMoveUs, sink);
+            counterCanvas.hide();
+            QCoreApplication::processEvents();
+        }
+        Check(workPerEvent10 > 0U, "a pointer move performs page-view work");
+        Check(workPerEvent1000 < workPerEvent10 * 4U,
+            "pointer-event page-view work does not scale with the page count");
+    }
+
+    // --- PERF-003: selections that overhang their page ----------------------
+    //
+    // An auto-height text box can extend below its page.  The selection chrome
+    // and its handles must still paint and hit-test while the page itself is
+    // scrolled off-screen: the overlay and handle probe must walk the selected
+    // pages (and their cached bounds), not the pages in the viewport.
+    {
+        cnote::AppManager overhangManager;
+        cnote::qt::QtDocumentController overhangController(overhangManager);
+        overhangController.NewBlankDocument();
+        ui::CanvasWidget overhangCanvas(overhangController);
+        overhangCanvas.resize(940, 720);
+        overhangCanvas.show();
+        QObject::connect(&overhangController, &cnote::qt::QtDocumentController::SessionChanged,
+            &overhangCanvas, [&overhangCanvas]() { overhangCanvas.NotifyDocumentChanged(); });
+        QCoreApplication::processEvents();
+
+        const cnote::Page& page = overhangController.DocumentRef().PageAt(0);
+        const std::size_t textIndex = overhangController.AddTextObject(
+            0, Vec2 { 80.0f, page.height - 60.0f }, 24.0f, 0.0f);
+        const cnote::PageText* editing = overhangController.EditingTextObject();
+        Check(editing != nullptr, "overhang probe: the text edit opened");
+        if (editing != nullptr) {
+            cnote::PageText text = *editing;
+            text.content.clear();
+            for (int line = 0; line < 12; ++line) {
+                text.content += u"The quick brown fox jumps over the lazy dog\n";
+            }
+            overhangController.CommitTextEdit(text);
+        }
+        QCoreApplication::processEvents();
+        const cnote::Document& overhangDocument = overhangController.DocumentRef();
+        Check(overhangDocument.PageAt(0).texts.size() == 1U,
+            "overhang probe: the auto-height text committed");
+        ui::PageSelection selection;
+        selection.texts.push_back(textIndex);
+        overhangController.SelectObjects(0, selection);
+
+        const cnote::PageText& committed = overhangDocument.PageAt(0).texts[textIndex];
+        const text::QtTextBounds bounds = text::MeasurePageTextBoundsQt(committed, page.width);
+        Check(bounds.bottom > page.height + 100.0f, "the text overhangs the page bottom");
+
+        // Scroll page 1 fully above the viewport; only the overhang remains.
+        const ui::CanvasPageView pageView = overhangCanvas.CalculatePageView(0);
+        Check(pageView.valid, "overhang probe: page view is valid");
+        overhangCanvas.PanBy(QPointF(0.0, -50.0 - pageView.rect.bottom()));
+        QCoreApplication::processEvents();
+        const ui::CanvasPageView scrolled = overhangCanvas.CalculatePageView(0);
+        const double overhangBottom = scrolled.rect.top() + (static_cast<double>(bounds.bottom) * scrolled.scale);
+        const double overhangTop = static_cast<double>(scrolled.rect.bottom());
+        Check(scrolled.rect.bottom() < 0.0, "overhang probe: page 1 is off-screen above the viewport");
+        Check(overhangBottom > 120.0, "overhang probe: the overhanging text is still on screen");
+
+        // The frame paints inside the widget even though no page is visible.
+        const QImage frameImage = overhangCanvas.grab().toImage();
+        const double dpr = frameImage.devicePixelRatio();
+        int selectionPixels = 0;
+        const int scanBottom = std::min(frameImage.height(),
+            static_cast<int>(std::floor(overhangBottom * dpr)) + 2);
+        for (int y = 0; y < scanBottom; ++y) {
+            for (int x = 0; x < frameImage.width(); ++x) {
+                const QColor pixel = frameImage.pixelColor(x, y);
+                if (std::abs(pixel.red() - 105) <= 45 && std::abs(pixel.green() - 101) <= 45
+                    && std::abs(pixel.blue() - 219) <= 45) {
+                    ++selectionPixels;
+                }
+            }
+        }
+        std::printf("OVERHANG pageBottom=%.1f textBottom=%.1f selectionPixels=%d\n",
+            scrolled.rect.bottom(), overhangBottom, selectionPixels);
+        Check(selectionPixels > 0, "the off-page selection frame paints while its page is off-screen");
+
+        // The bottom-right handle is inside the overhang and must hit.
+        const QPointF handlePoint(
+            scrolled.rect.left() + (static_cast<qreal>(bounds.right) * scrolled.scale),
+            scrolled.rect.top() + (static_cast<qreal>(bounds.bottom) * scrolled.scale));
+        const std::optional<ui::TransformRequest> handle = overhangCanvas.HitTestSelectionHandle(handlePoint);
+        Check(handle.has_value(), "the off-page selection handle is hit-testable");
+        if (handle.has_value()) {
+            Check(handle->pageIndex == 0U && handle->handle == ui::TransformHandle::BottomRight,
+                "the overhang hit resolves the bottom-right handle on page 1");
+        }
+
+        overhangCanvas.hide();
+        QCoreApplication::processEvents();
+    }
+
     cnote::latex::Shutdown();
-    std::printf(g_failures == 0 ? "ALL CANVAS GEOMETRY CHECKS PASSED\n" : "%d CANVAS GEOMETRY CHECK(S) FAILED\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
