@@ -6,6 +6,7 @@
 #include <limits>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <QElapsedTimer>
@@ -547,6 +548,9 @@ private:
     // Widget-space dirty rect covering the selection frame plus handles.
     [[nodiscard]] QRect SelectionDirtyRect(std::size_t pageIndex) const;
     [[nodiscard]] QRect SelectionDirtyRect(const SelectionBounds& bounds, std::size_t pageIndex) const;
+    // Widget-space damage for one page's committed selection chrome (frame,
+    // handles and PDF highlight); empty when the page has no selection.
+    [[nodiscard]] QRect SelectionOverlayDirtyRect(std::size_t pageIndex) const;
     // Byte-bounded nearby-page cache: keeps pages that left the viewport while
     // the aggregate raster bytes stay under kCanvasSurfaceCacheBytes, evicting
     // the pages farthest from the viewport first.
@@ -1007,6 +1011,26 @@ private:
     // compares this pointer and releases pending/gesture rasters that describe
     // the old session (PERF-036).
     const Document* sessionDocument_ = nullptr;
+    // Page layout at the last NotifyDocumentChanged.  A count or page-size
+    // change moves the pages under the viewport, so the whole widget repaints;
+    // otherwise only pages whose cached surface epoch is stale are damaged
+    // (PERF-012: a stroke commit re-stamps its surface, so it adds no damage
+    // beyond the stroke's own pixels).
+    std::size_t knownPageCount_ = 0;
+    std::vector<std::pair<float, float>> knownPageSizes_ {};
+    // The page whose stroke commit is in flight: EndStroke's SessionChanged is
+    // emitted before the raster composite re-stamps that page's surface, and
+    // the commit path reports the stroke's own pixels itself.
+    std::optional<std::size_t> committingPageIndex_ {};
+    // The live preview's page and pen width, so a commit that aborts the
+    // pending stroke elsewhere can erase exactly the pixels it painted (the
+    // incremental layer is not valid for very short strokes).
+    std::size_t liveStrokePage_ = 0;
+    float liveStrokeWidth_ = 3.0f;
+    // Where the last paint drew the committed selection chrome.  A document
+    // notification that remaps or clears the selection must erase those
+    // pixels even when the changed page does not cover the handles.
+    QRegion paintedSelectionDirty_ {};
     // Erase-preview work counters (PERF-016): tiles and device-pixel area the
     // fade patch has rendered, cumulative over the widget's life.
     std::uint64_t erasePatchRenders_ = 0;

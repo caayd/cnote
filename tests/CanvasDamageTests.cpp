@@ -12,9 +12,15 @@
 //     outside it would be exactly the ghost ink a too-narrow invalidation
 //     leaves on screen.
 // It also asserts a stroke commit emits no ViewportChanged (the commit
-// changes page content, not the viewport).  The suite runs at DPR 1.0 and 1.75
-// (QT_SCALE_FACTOR, like the canvas geometry test) because the dirty rect maps
-// page units through the page view's scale.
+// changes page content, not the viewport).
+//
+// The last phase repeats the commit through the real QtMainWindow connection
+// (SessionChanged -> CanvasWidget::NotifyDocumentChanged), then asserts that
+// an undo damages only its page and an inserted page still repaints the whole
+// canvas -- the document-change path must not put the full canvas back on
+// every commit.  The suite runs at DPR 1.0 and 1.75 (QT_SCALE_FACTOR, like the
+// canvas geometry test) because the dirty rect maps page units through the
+// page view's scale.
 
 #include <algorithm>
 #include <atomic>
@@ -22,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -37,7 +44,10 @@
 
 #include "Document.h"
 #include "qt/QtDocumentController.h"
+#include "qt/QtMainWindow.h"
+#include "settings/SettingsStoreQt.h"
 #include "shell/AppManager.h"
+#include "shell/CaptureDriver.h"
 #include "ui/CanvasWidget.h"
 
 namespace {
@@ -250,6 +260,15 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     appReady.store(true);
 
+    // Scratch settings: the QtMainWindow phase below must never read or write
+    // the user's real settings file.
+    std::error_code fsError;
+    const std::filesystem::path settingsDir =
+        std::filesystem::temp_directory_path(fsError) / "cnote-canvas-damage-settings";
+    std::filesystem::remove_all(settingsDir, fsError);
+    std::filesystem::create_directories(settingsDir, fsError);
+    cnote::settings::SettingsStoreQt::OverrideSettingsPath(settingsDir / "settings.ini");
+
     cnote::AppManager manager;
     cnote::qt::QtDocumentController controller(manager);
     controller.NewBlankDocument();
@@ -395,6 +414,124 @@ int main(int argc, char** argv) {
     canvas.removeEventFilter(&watcher);
     canvas.hide();
     QCoreApplication::processEvents();
+
+    // (4) The real app path.  QtMainWindow connects SessionChanged to
+    // canvas_->NotifyDocumentChanged(), so a commit must stay inside the
+    // stroke there too; undo (a page-content change this view did not
+    // composite) damages only its page; a page insert moves the layout and
+    // still repaints the whole canvas.
+    {
+        cnote::qt::QtMainWindow::SetHeadlessModals(true);
+        cnote::shell::OffscreenWindows offscreen;
+        app.installEventFilter(&offscreen);
+        cnote::AppManager windowManager;
+        cnote::qt::QtMainWindow window(windowManager);
+        window.resize(1200, 1000);
+        offscreen.SetPrimaryWindow(&window);
+        window.show();
+        QCoreApplication::processEvents();
+
+        ui::CanvasWidget* appCanvas = window.Canvas();
+        Check(appCanvas != nullptr, "the window owns a canvas");
+        if (appCanvas != nullptr) {
+            appCanvas->SetTool(ui::Tool::Draw);
+            appCanvas->SetZoom(1.0f);
+            appCanvas->CenterOnPage(0);
+            Pump(250);
+            appCanvas->repaint();
+            QCoreApplication::processEvents();
+
+            PaintRegionWatcher appWatcher;
+            appCanvas->installEventFilter(&appWatcher);
+            int appViewportChanges = 0;
+            QObject::connect(appCanvas, &ui::CanvasWidget::ViewportChanged, appCanvas,
+                [&appViewportChanges]() { ++appViewportChanges; });
+
+            const ui::CanvasPageView appView = appCanvas->CalculatePageView(0);
+            Check(appView.valid, "the window's page view is valid");
+            const QRect appWidgetRect(appCanvas->rect());
+            const QPointF appCenter = appView.rect.center();
+            const QPointF appStart = appCenter + QPointF(-70.0, -50.0);
+            const QPointF appEnd = appCenter + QPointF(60.0, 40.0);
+
+            SendMouse(*appCanvas, QEvent::MouseButtonPress, appStart, Qt::LeftButton, Qt::LeftButton);
+            SendMouse(*appCanvas, QEvent::MouseMove, appCenter, Qt::NoButton, Qt::LeftButton);
+            SendMouse(*appCanvas, QEvent::MouseMove, appEnd, Qt::NoButton, Qt::LeftButton);
+            Pump(20);
+            const std::vector<Vec2> appCommitted = PendingPoints(window.Controller());
+            const float appWidth = PendingWidth(window.Controller());
+            appViewportChanges = 0;
+            const Record inAppCommit = Measure(*appCanvas, appWatcher, "app-commit", [&]() {
+                SendMouse(*appCanvas, QEvent::MouseButtonRelease, appEnd, Qt::LeftButton, Qt::NoButton);
+            }, [&]() {
+                return StrokeDirtyRect(appView, appCommitted, appWidth, appWidgetRect);
+            }, appView);
+            Check(appViewportChanges == 0, "the app-level stroke commit emits no ViewportChanged");
+            Check(inAppCommit.area < static_cast<qint64>(appWidgetRect.width()) * appWidgetRect.height() / 4,
+                "the app-level commit does not repaint the whole canvas");
+            Check(window.Controller().DocumentRef().PageAt(0).strokes.size() == 1U,
+                "the app-level stroke committed");
+
+            // Undo arrives through the same SessionChanged handler but this
+            // view did not composite the change: the page's cached surface is
+            // stale, so that page's rect (not the widget) is damaged.
+            const QRect pageRect = appView.rect.toAlignedRect().intersected(appWidgetRect);
+            const QRegion pageRegion(pageRect);
+            const QImage beforeUndo = Grab(*appCanvas);
+            appWatcher.Reset();
+            window.Undo();
+            Check(window.Controller().DocumentRef().PageAt(0).strokes.empty(), "the app-level stroke undoes");
+            Pump(20);
+            const QRegion undoRegion = appWatcher.region;
+            qint64 undoArea = 0;
+            for (const QRect& part : undoRegion) {
+                undoArea += static_cast<qint64>(part.width()) * static_cast<qint64>(part.height());
+            }
+            const QImage afterUndo = Grab(*appCanvas);
+            qint64 undoDiffering = 0;
+            const qint64 undoOutside = DifferencesOutside(beforeUndo, afterUndo, undoRegion, &undoDiffering);
+            std::printf("DAMAGE %-10s area=%lld expected=%lld paints=%d widget=%lld page=%lld differing=%lld outside=%lld\n",
+                "app-undo", static_cast<long long>(undoArea),
+                static_cast<long long>(pageRect.width()) * pageRect.height(),
+                appWatcher.paints, static_cast<long long>(appWidgetRect.width()) * appWidgetRect.height(),
+                static_cast<long long>(pageRect.width()) * pageRect.height(),
+                static_cast<long long>(undoDiffering), static_cast<long long>(undoOutside));
+            Check(!undoRegion.isEmpty(), "the undo paints");
+            Check(undoRegion.subtracted(pageRegion).isEmpty(), "the undo damages only its page's rect");
+            Check(undoOutside == 0, "the undo left no changed pixel outside its paint region");
+            Check(undoArea < static_cast<qint64>(appWidgetRect.width()) * appWidgetRect.height(),
+                "the undo does not repaint the whole canvas");
+
+            // An inserted page moves the layout: the whole canvas repaints.
+            const QImage beforeInsert = Grab(*appCanvas);
+            appWatcher.Reset();
+            window.AddPage();
+            Pump(250);
+            const QRegion insertRegion = appWatcher.region;
+            const QImage afterInsert = Grab(*appCanvas);
+            qint64 insertDiffering = 0;
+            const qint64 insertOutside = DifferencesOutside(
+                beforeInsert, afterInsert, insertRegion, &insertDiffering);
+            qint64 insertArea = 0;
+            for (const QRect& part : insertRegion) {
+                insertArea += static_cast<qint64>(part.width()) * static_cast<qint64>(part.height());
+            }
+            std::printf("DAMAGE %-10s area=%lld expected=%lld paints=%d widget=%lld page=%lld differing=%lld outside=%lld\n",
+                "app-insert", static_cast<long long>(insertArea),
+                static_cast<long long>(appWidgetRect.width()) * appWidgetRect.height(),
+                appWatcher.paints, static_cast<long long>(appWidgetRect.width()) * appWidgetRect.height(),
+                static_cast<long long>(pageRect.width()) * pageRect.height(),
+                static_cast<long long>(insertDiffering), static_cast<long long>(insertOutside));
+            Check(window.Controller().DocumentRef().PageCount() == 2U, "the window appended a page");
+            Check(QRegion(appWidgetRect).subtracted(insertRegion).isEmpty(),
+                "a page insert repaints the whole canvas");
+            Check(insertOutside == 0, "the page insert left no changed pixel outside its paint region");
+
+            appCanvas->removeEventFilter(&appWatcher);
+        }
+        window.hide();
+        QCoreApplication::processEvents();
+    }
 
     if (g_failures == 0) {
         std::printf("PASS: canvas damage dpr=%.2f\n", canvas.devicePixelRatioF());
