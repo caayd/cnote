@@ -1749,6 +1749,103 @@ int main(int argc, char** argv) {
         Check(settledFrame.size() == referenceFrame.size() && differing == 0,
             "once the tiles land, the stroke is drawn exactly once");
     }
+    // (o) A page with formulas (display and inline) renders on the worker too:
+    // its first paint renders nothing inline, the result is pixel-identical to
+    // an inline render, and the GUI thread can keep parsing formulas while the
+    // worker draws (MicroTeX runs under its engine lock).
+    {
+        cnote::Page mathPage;
+        mathPage.width = 612.0f;
+        mathPage.height = 792.0f;
+        const std::u16string formulas[] = {
+            u"\\int_0^1 x^2\\,dx = \\frac{1}{3}", u"e^{i\\pi} + 1 = 0", u"\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}",
+            u"\\sqrt{a^2 + b^2}", u"\\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}",
+        };
+        std::uint64_t id = 1;
+        float y = 300.0f;
+        for (const std::u16string& source : formulas) {
+            cnote::PageLatex latex;
+            latex.id = id++;
+            latex.x = 200.0f;
+            latex.y = y;
+            latex.fontSize = 20.0f;
+            latex.content = source;
+            latex.rotationDegrees = id == 4U ? 12.0f : 0.0f;
+            mathPage.latexes.push_back(std::move(latex));
+            y += 40.0f;
+        }
+        cnote::PageText inlineMath;
+        inlineMath.id = id++;
+        inlineMath.x = 200.0f;
+        inlineMath.y = 260.0f;
+        inlineMath.width = 300.0f;
+        inlineMath.fontSize = 16.0f;
+        inlineMath.content = u"Area $\\pi r^2$ and ratio $\\frac{a}{b}$";
+        mathPage.texts.push_back(std::move(inlineMath));
+        std::vector<cnote::Page> mathPages;
+        mathPages.push_back(std::move(mathPage));
+        auto mathSession = std::make_shared<cnote::ProjectSession>();
+        mathSession->document = cnote::Document::CreateEditable(
+            std::filesystem::path("math.cnote"), std::move(mathPages), 0, cnote::Document::PageDefaults {});
+        cnote::AppManager mathManager;
+        cnote::qt::QtDocumentController mathController(mathManager);
+        mathController.AttachSession(mathSession);
+        const auto place = [](ui::CanvasWidget& view) {
+            view.resize(1200, 900);
+            view.SetZoom(ui::CanvasWidget::kMaxZoom * 0.5f);
+            view.CenterOnPage(0);
+        };
+
+        ui::CanvasWidget inlineCanvas(mathController);
+        place(inlineCanvas);
+        inlineCanvas.show();
+        Pump(300);
+        inlineCanvas.repaint();
+        const QImage inlineFrame = inlineCanvas.grab().toImage();
+        inlineCanvas.hide();
+
+        ui::CanvasWidget mathCanvas(mathController);
+        mathCanvas.SetBackgroundRendering(true);
+        place(mathCanvas);
+        static_cast<void>(mathCanvas.grab());
+        Check(mathCanvas.PendingRenderCount() > 0U, "a page with formulas queues its rasters");
+        Check(mathCanvas.SurfaceRenderCount() == 0U, "a page with formulas renders nothing inline");
+        // The GUI thread parses and measures while the worker draws.
+        for (int index = 0; index < 200; ++index) {
+            const std::u16string source = u"x_{" + std::u16string(1, static_cast<char16_t>(u'a' + (index % 26))) + u"}^{"
+                + std::u16string(1, static_cast<char16_t>(u'0' + (index % 10))) + u"}";
+            static_cast<void>(cnote::latex::Measure(cnote::latex::Parse(source, 12.0f + static_cast<float>(index % 7), false)));
+        }
+        mathCanvas.show();
+        mathCanvas.FinishPendingRenders();
+        Pump(300);
+        mathCanvas.repaint();
+        mathCanvas.FinishPendingRenders();
+        const QImage mathFrame = mathCanvas.grab().toImage();
+        int differing = 0;
+        if (mathFrame.size() == inlineFrame.size()) {
+            for (int row = 0; row < mathFrame.height(); ++row) {
+                for (int column = 0; column < mathFrame.width(); ++column) {
+                    differing += mathFrame.pixel(column, row) != inlineFrame.pixel(column, row) ? 1 : 0;
+                }
+            }
+        }
+        // Dark pixels on the (white) page, not the backdrop around it.
+        const qreal frameDpr = mathFrame.devicePixelRatio();
+        const QRect pageRect = QRectF(mathCanvas.CalculatePageView(0).rect.topLeft() * frameDpr,
+            mathCanvas.CalculatePageView(0).rect.size() * frameDpr).toAlignedRect().intersected(mathFrame.rect());
+        int ink = 0;
+        for (int row = pageRect.top(); row <= pageRect.bottom(); row += 2) {
+            for (int column = pageRect.left(); column <= pageRect.right(); column += 2) {
+                ink += qGray(mathFrame.pixel(column, row)) < 96 ? 1 : 0;
+            }
+        }
+        std::printf("FORMULA-BACKGROUND renders=%llu differing=%d ink=%d\n",
+            static_cast<unsigned long long>(mathCanvas.SurfaceRenderCount()), differing, ink);
+        Check(ink > 200, "formula probe: the formulas are on screen");
+        Check(mathFrame.size() == inlineFrame.size() && differing == 0,
+            "formulas rendered on the worker match an inline render");
+    }
     {
         cnote::AppManager nearbyManager;
         cnote::qt::QtDocumentController nearbyController(nearbyManager);

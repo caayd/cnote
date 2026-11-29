@@ -3,8 +3,10 @@
 // Wrapper around the vendored MicroTeX engine (third_party/microtex).
 // The rest of the app never touches tex:: types directly.
 //
-// Threading: MicroTeX keeps process-global parser state, so every function
-// here must be called on the UI thread.
+// Threading: MicroTeX keeps process-global parser state, so every entry point
+// here (and the drop of a formula's last handle) runs under one engine-wide
+// recursive lock.  Page renders on a worker thread parse and draw formulae
+// that way while the UI thread edits and measures them.
 //
 // Error contract: Parse returns nullptr for structural errors (unbalanced
 // braces etc.) and incomplete required arguments such as an empty fraction
@@ -17,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 #include "Document.h"
@@ -73,6 +76,10 @@ std::uint64_t EngineGeneration();
 [[nodiscard]] FormulaHandle Parse(const PageLatex& latex);
 
 namespace detail {
+
+// The engine-wide lock (see Threading above); the drawing backend holds it
+// for a whole Draw, since drawing sets the shared formula's colour.
+std::recursive_mutex& EngineMutex();
 
 // Backend glue: paints the parsed formula into a graphics context whose
 // coordinate system the backend adapter has already positioned and scaled.

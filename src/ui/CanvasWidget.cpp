@@ -45,7 +45,6 @@
 #include "latex/LatexEngine.h"
 #include "ui/ChromeStyleQt.h"
 #include "ui/SelectionMath.h"
-#include "text/InlineMath.h"
 #include "text/TextEditingQt.h"
 #include "text/TextLayoutQt.h"
 
@@ -1034,12 +1033,10 @@ const CanvasWidget::PageSnapshot* CanvasWidget::BackgroundSnapshot(std::size_t p
     }
     const Page& page = document.PageAt(pageIndex);
     PageSnapshot snapshot { pageIndex, epoch, transient, {}, {} };
-    // MicroTeX keeps process-global parser state, so a page with a formula
-    // (display or inline) renders on the GUI thread.
-    bool offThread = page.latexes.empty()
-        && std::none_of(page.texts.begin(), page.texts.end(),
-            [](const PageText& text) { return !text::FindInlineMath(text.content).empty(); });
-    if (offThread && pdfBackground_ != nullptr && page.raster.pixels.empty()
+    // Formulas (display or inline) render on the worker too: MicroTeX runs
+    // under its engine lock (latex::detail::EngineMutex).
+    bool offThread = true;
+    if (pdfBackground_ != nullptr && page.raster.pixels.empty()
         && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
         offThread = pdfBackground_->ThreadSource(page.sourcePdfSourceIndex, page.sourcePdfPageIndex, 1.0f) != nullptr;
     }
