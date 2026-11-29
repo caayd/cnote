@@ -116,8 +116,8 @@ public:
     // tiled pages' backdrops) render on a worker thread from a copy of the
     // page; the canvas paints what it has (other scales, the previous content,
     // or a blank page) until they arrive, so panning and zooming never wait
-    // for a raster.  Pages with LaTeX (display or inline) and providers that
-    // cannot render off the GUI thread still render inline.  Off by default:
+    // for a raster.  Providers that cannot render off the GUI thread still
+    // render inline.  Off by default:
     // a canvas outside the application window renders synchronously.  Turning
     // it off waits for the job in flight.
     void SetBackgroundRendering(bool enabled);

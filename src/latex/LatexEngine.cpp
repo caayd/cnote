@@ -1,8 +1,10 @@
 #include "latex/LatexEngine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 #include <deque>
+#include <mutex>
 #include <exception>
 #include <string>
 #include <string_view>
@@ -57,8 +59,9 @@ std::deque<CacheEntry> g_cache;
 std::deque<ValidationEntry> g_validationCache;
 EngineState g_state = EngineState::Uninitialized;
 // Advanced on every Initialize attempt and every Shutdown. Caches include it
-// so output produced by another engine lifetime is never reused.
-std::uint64_t g_generation = 0;
+// so output produced by another engine lifetime is never reused.  Atomic: text
+// layout keys read it on render workers.
+std::atomic<std::uint64_t> g_generation = 0;
 
 // MicroTeX's parser is code-unit oriented: each model UTF-16 unit maps to one
 // wchar. Never reinterpret surrogate units as scalar values. QString::fromUtf16
@@ -108,6 +111,17 @@ FormulaMetrics ReadMetrics(const tex::TeXRender& render) {
     metrics.depth = static_cast<float>(render.getDepth());
     metrics.baselineFraction = render.getBaseline();
     return metrics;
+}
+
+// A formula's MicroTeX box tree is torn down under the engine lock, on
+// whichever thread drops the last handle.
+FormulaHandle MakeFormula(std::unique_ptr<tex::TeXRender> render) {
+    auto* formula = new Formula { std::move(render), {} };
+    formula->metrics = ReadMetrics(*formula->render);
+    return FormulaHandle(formula, [](Formula* dropped) {
+        const std::lock_guard lock(detail::EngineMutex());
+        delete dropped;
+    });
 }
 
 bool HasUnmatchedClosingGroup(const std::wstring& source) {
@@ -198,6 +212,7 @@ bool SourceIsValid(std::u16string_view source, std::uint64_t sourceHash) {
 }  // namespace
 
 bool Initialize(const std::filesystem::path& resRoot) {
+    const std::lock_guard lock(detail::EngineMutex());
     // Every attempt starts a new engine lifetime: cached formulae and layouts
     // keyed to the previous generation must not survive it.
     g_cache.clear();
@@ -223,6 +238,7 @@ bool Initialize(const std::filesystem::path& resRoot) {
 }
 
 void Shutdown() {
+    const std::lock_guard lock(detail::EngineMutex());
     g_cache.clear();
     g_validationCache.clear();
     ++g_generation;
@@ -235,14 +251,16 @@ void Shutdown() {
 }
 
 bool IsInitialized() {
+    const std::lock_guard lock(detail::EngineMutex());
     return g_state == EngineState::Ready;
 }
 
 std::uint64_t EngineGeneration() {
-    return g_generation;
+    return g_generation.load();
 }
 
 FormulaHandle Parse(std::u16string_view source, float fontSize, bool display) {
+    const std::lock_guard lock(detail::EngineMutex());
     if (g_state != EngineState::Ready
         || source.empty()
         || fontSize <= 0.0f) {
@@ -284,9 +302,7 @@ FormulaHandle Parse(std::u16string_view source, float fontSize, bool display) {
         return nullptr;
     }
 
-    auto formula = std::make_shared<Formula>();
-    formula->render = std::move(render);
-    formula->metrics = ReadMetrics(*formula->render);
+    FormulaHandle formula = MakeFormula(std::move(render));
 
     g_cache.push_back({ std::u16string(source), sourceHash, fontSize, display, g_generation, formula });
     if (g_cache.size() > kMaxCachedFormulae) {
@@ -304,6 +320,11 @@ FormulaHandle Parse(const PageLatex& latex) {
 }
 
 namespace detail {
+
+std::recursive_mutex& EngineMutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
 
 void DrawRender(const FormulaHandle& formula, tex::Graphics2D& graphics, std::uint32_t argb) {
     if (formula == nullptr || formula->render == nullptr) {

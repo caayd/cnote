@@ -16,6 +16,7 @@ void Draw(const FormulaHandle& formula, QPainter& painter, float x, float y, flo
     if (formula == nullptr || scale <= 0.0f) {
         return;
     }
+    const std::lock_guard lock(detail::EngineMutex());
     painter.save();
     // Graphics2D_qt captures the painter transform at construction, so build it
     // before applying the formula placement; its reset() then returns to the
