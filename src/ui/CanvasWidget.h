@@ -24,7 +24,7 @@
 #include "latex/LatexEngine.h"
 #include "render/PageRenderer.h"
 #include "settings/SettingsStoreQt.h"
-#include "ui/PageObjectBounds.h"
+#include "render/PageObjectBounds.h"
 #include "ui/SelectionGeometry.h"
 #include "ui/CanvasController.h"
 #include "ui/EraserTrail.h"
@@ -506,6 +506,11 @@ private:
         const CanvasPageView& view);
 
     [[nodiscard]] render::PageRenderParams RenderParamsFor(const CanvasPageView& view) const;
+    // RenderParamsFor plus the page's cached conservative object bounds, for
+    // region renders (tiles, gesture patch/fallback, pending-erase tiles): the
+    // cullRect fast path then skips objects from cached bounds instead of
+    // walking every stroke's points once per tile.
+    [[nodiscard]] render::PageRenderParams RenderParamsForRegion(const CanvasPageView& view) const;
     // Finds the cached entry for exactly this scale/DPR, if any.
     [[nodiscard]] SurfaceEntry* FindSurfaceEntry(std::size_t pageIndex, float scale, float devicePixelRatio);
     // Newest entry whose full-page raster exists (the zoom-session snapshot).
@@ -944,7 +949,7 @@ private:
     // Page-object bounds for the eraser and scratch-out, keyed by page epoch
     // and the session's transient generation: repeated samples over one page
     // measure nothing.
-    mutable PageObjectBoundsCache objectBoundsCache_;
+    mutable render::PageObjectBoundsCache objectBoundsCache_;
     // Selected-object outlines shared by damage, handle hover and the overlay
     // paint, keyed by page epoch / transient generation / selected indices.
     mutable SelectionGeometryCache selectionGeometryCache_;

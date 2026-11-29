@@ -223,6 +223,9 @@ public:
     [[nodiscard]] std::uint64_t TransientGeneration() const override {
         return session_ != nullptr ? session_->transientGeneration : 0U;
     }
+    [[nodiscard]] std::uint64_t PageTransientGeneration(std::size_t pageIndex) const override {
+        return session_ != nullptr ? session_->PageTransientRevision(pageIndex) : 0U;
+    }
 
     void BeginStroke(std::size_t pageIndex, Vec2 point, StrokeSampling sampling, std::optional<float> pressure) override;
     void ExtendStroke(Vec2 point, std::optional<float> pressure) override;
@@ -400,10 +403,13 @@ private:
     // only captured/inserted/removed objects, never the whole page.
     [[nodiscard]] std::optional<HistoryAction> BuildPageGestureAction() const;
     // In-place gesture edits do not bump Document::PageEpoch until commit, so
-    // every view's content-derived caches key on this session counter instead.
-    void TouchTransient() {
+    // every view's content-derived caches key on the session's per-page
+    // revision instead.  Recording the page keeps other pages cached while a
+    // gesture runs, and the session record makes the bump visible to every
+    // view (an in-place cancel restores content without an epoch bump).
+    void TouchTransient(std::size_t pageIndex) {
         if (session_ != nullptr) {
-            ++session_->transientGeneration;
+            session_->BumpPageTransient(pageIndex);
         }
     }
 

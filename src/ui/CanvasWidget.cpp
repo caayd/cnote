@@ -39,6 +39,9 @@
 
 namespace cnote::ui {
 
+using render::ObjectBounds;
+using render::PageObjectBounds;
+
 namespace {
 
 // Reference App::PaintCanvas canvas backdrop: RGB(22, 26, 33).
@@ -528,6 +531,10 @@ render::PageRenderParams CanvasWidget::RenderParamsFor(const CanvasPageView& vie
     // neighbour ~1 s on the GUI thread), which compressed queued pointer
     // samples into sharp jumps at the next stroke's start.
     params.contentRevision = controller_.DocumentRef().PageEpoch(view.pageIndex);
+    // In-place gesture edits on THIS page bump only the session transient
+    // generation; page-scoping it keeps another page's surface cached while
+    // a gesture runs elsewhere in the document.
+    params.transientGeneration = controller_.PageTransientGeneration(view.pageIndex);
     params.strokeSmoothing = controller_.InputSettings().strokeSmoothing;
     params.dashLength = controller_.InputSettings().dashLength;
     params.dashGap = controller_.InputSettings().dashGap;
@@ -543,6 +550,18 @@ render::PageRenderParams CanvasWidget::RenderParamsFor(const CanvasPageView& vie
             params.excluded.latexes.push_back(*index);
         }
     }
+    return params;
+}
+
+render::PageRenderParams CanvasWidget::RenderParamsForRegion(const CanvasPageView& view) const {
+    render::PageRenderParams params = RenderParamsFor(view);
+    // Conservative per-object bounds for the cullRect path, from the same
+    // cache the eraser and selection gestures use.  The entry is keyed on the
+    // page epoch plus the session transient generation, so a committed edit
+    // or an in-place gesture in any view invalidates it; a warm paint over
+    // existing tiles never measures the page again.
+    params.objectBounds = &objectBoundsCache_.ForPage(
+        controller_.DocumentRef(), view.pageIndex, controller_.TransientGeneration());
     return params;
 }
 
@@ -626,7 +645,7 @@ void CanvasWidget::EnsureVisibleTiles(SurfaceEntry& entry, const CanvasPageView&
     if (visible.isEmpty()) {
         return;
     }
-    render::PageRenderParams params = RenderParamsFor(view);
+    render::PageRenderParams params = RenderParamsForRegion(view);
     if (params.pdfBackground != nullptr) {
         // One PDFium render of the visible page region feeds every tile, so a
         // glyph split by a tile boundary is never re-rasterized with a
@@ -799,7 +818,7 @@ void CanvasWidget::EnsureGestureFallback(const CanvasPageView& view, const Page&
         && gesture_.fallbackRegion == *visible) {
         return;
     }
-    render::PageRenderParams params = RenderParamsFor(view);
+    render::PageRenderParams params = RenderParamsForRegion(view);
     params.excluded = gesture_.excluded;
     gesture_.fallbackRegion = *visible;
     gesture_.fallbackScale = view.scale;
@@ -1842,7 +1861,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             if (gesture_.patch.isNull()
                 || gesture_.scale != view.scale
                 || gesture_.devicePixelRatio != cachedDevicePixelRatio_) {
-                render::PageRenderParams params = RenderParamsFor(view);
+                render::PageRenderParams params = RenderParamsForRegion(view);
                 params.excluded = gesture_.excluded;
                 // Refused above the raster budget: the bounded fallback below
                 // covers the vacated region instead.
@@ -5714,7 +5733,7 @@ bool CanvasWidget::PaintPendingErase(
     if (state.failed) {
         return false;
     }
-    render::PageRenderParams params = RenderParamsFor(view);
+    render::PageRenderParams params = RenderParamsForRegion(view);
     params.pendingErase = state.indices;
     if (!state.dirty.isEmpty()) {
         // A fresh region every paint: a failed render below drops the tiles so

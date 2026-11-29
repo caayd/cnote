@@ -1,13 +1,15 @@
-#include "ui/PageObjectBounds.h"
+#include "render/PageObjectBounds.h"
 
 #include <algorithm>
 #include <array>
 #include <utility>
 
 #include "text/TextLayoutQt.h"
+// Header-only portable geometry math (SelectionMath has no cnote_ui symbols,
+// so the services layer can share the exact same measurements the canvas uses).
 #include "ui/SelectionMath.h"
 
-namespace cnote::ui {
+namespace cnote::render {
 namespace {
 
 ObjectBounds CornersBounds(const std::array<Vec2, 4>& corners) {
@@ -26,7 +28,26 @@ ObjectBounds CornersBounds(const std::array<Vec2, 4>& corners) {
     return bounds;
 }
 
+std::size_t g_measurements = 0;
+std::size_t g_pointsScanned = 0;
+
+}  // namespace
+
+std::size_t PageObjectBoundsMeasurements() {
+    return g_measurements;
+}
+
+std::size_t PageObjectBoundsPointsScanned() {
+    return g_pointsScanned;
+}
+
+void ResetPageObjectBoundsCounters() {
+    g_measurements = 0;
+    g_pointsScanned = 0;
+}
+
 PageObjectBounds MeasurePageObjectBounds(const Page& page) {
+    ++g_measurements;
     PageObjectBounds bounds;
     bounds.images.reserve(page.images.size());
     bounds.texts.reserve(page.texts.size());
@@ -34,22 +55,23 @@ PageObjectBounds MeasurePageObjectBounds(const Page& page) {
     bounds.strokes.reserve(page.strokes.size());
 
     for (const PageImage& image : page.images) {
-        bounds.images.push_back(CornersBounds(ImageCorners(image)));
+        bounds.images.push_back(CornersBounds(ui::ImageCorners(image)));
     }
     for (const PageText& text : page.texts) {
         const text::QtTextBounds measured = text::MeasurePageTextBoundsQt(text, page.width);
-        bounds.texts.push_back(CornersBounds(RotatedRectCorners(
+        bounds.texts.push_back(CornersBounds(ui::RotatedRectCorners(
             measured.left, measured.top, measured.right, measured.bottom, text.rotationDegrees)));
     }
     for (const PageLatex& latex : page.latexes) {
-        const LatexBounds measured = MeasurePageLatexBounds(latex, page.width);
-        bounds.latexes.push_back(CornersBounds(RotatedRectCorners(
+        const ui::LatexBounds measured = ui::MeasurePageLatexBounds(latex, page.width);
+        bounds.latexes.push_back(CornersBounds(ui::RotatedRectCorners(
             measured.left, measured.top, measured.right, measured.bottom, latex.rotationDegrees)));
     }
     for (const Stroke& stroke : page.strokes) {
+        g_pointsScanned += stroke.points.size();
         ObjectBounds object;
         float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
-        if (StrokeBounds(stroke, &minX, &minY, &maxX, &maxY)) {
+        if (ui::StrokeBounds(stroke, &minX, &minY, &maxX, &maxY)) {
             // The smoothed centreline stays inside the raw points' convex hull,
             // so raw bounds plus the pen's half-width enclose all of the ink.
             const float inflate = std::max(0.0f, stroke.style.width * 0.5f);
@@ -60,8 +82,6 @@ PageObjectBounds MeasurePageObjectBounds(const Page& page) {
     }
     return bounds;
 }
-
-}  // namespace
 
 const PageObjectBounds& PageObjectBoundsCache::ForPage(
     const Document& document, std::size_t pageIndex, std::uint64_t transientGeneration) const {
@@ -85,4 +105,4 @@ const PageObjectBounds& PageObjectBoundsCache::ForPage(
     return entry->second.bounds;
 }
 
-}  // namespace cnote::ui
+}  // namespace cnote::render

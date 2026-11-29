@@ -41,7 +41,7 @@
 #include "shell/AppManager.h"
 #include "ui/CanvasWidget.h"
 #include "ui/PageDefaultsQt.h"
-#include "ui/PageObjectBounds.h"
+#include "render/PageObjectBounds.h"
 
 namespace {
 
@@ -68,7 +68,7 @@ bool Near(float a, float b) {
     return std::abs(a - b) <= 0.01f;
 }
 
-bool SameBounds(const ui::ObjectBounds& a, const ui::ObjectBounds& b) {
+bool SameBounds(const cnote::render::ObjectBounds& a, const cnote::render::ObjectBounds& b) {
     if (a.valid != b.valid) {
         return false;
     }
@@ -76,7 +76,7 @@ bool SameBounds(const ui::ObjectBounds& a, const ui::ObjectBounds& b) {
         || (Near(a.left, b.left) && Near(a.top, b.top) && Near(a.right, b.right) && Near(a.bottom, b.bottom));
 }
 
-bool SameBounds(const std::vector<ui::ObjectBounds>& a, const std::vector<ui::ObjectBounds>& b) {
+bool SameBounds(const std::vector<cnote::render::ObjectBounds>& a, const std::vector<cnote::render::ObjectBounds>& b) {
     if (a.size() != b.size()) {
         return false;
     }
@@ -88,16 +88,16 @@ bool SameBounds(const std::vector<ui::ObjectBounds>& a, const std::vector<ui::Ob
     return true;
 }
 
-bool SamePageBounds(const ui::PageObjectBounds& a, const ui::PageObjectBounds& b) {
+bool SamePageBounds(const cnote::render::PageObjectBounds& a, const cnote::render::PageObjectBounds& b) {
     return SameBounds(a.images, b.images) && SameBounds(a.texts, b.texts)
         && SameBounds(a.latexes, b.latexes) && SameBounds(a.strokes, b.strokes);
 }
 
 // The cache must answer exactly what a cold cache measuring the current page
 // answers; this is the stale-bounds probe for every mutation below.
-void CheckFresh(const ui::PageObjectBoundsCache& cache, const Document& document,
+void CheckFresh(const cnote::render::PageObjectBoundsCache& cache, const Document& document,
     std::size_t pageIndex, std::uint64_t transientGeneration, const std::string& what) {
-    ui::PageObjectBoundsCache fresh;
+    cnote::render::PageObjectBoundsCache fresh;
     Check(SamePageBounds(cache.ForPage(document, pageIndex, transientGeneration),
             fresh.ForPage(document, pageIndex, transientGeneration)),
         what);
@@ -190,8 +190,8 @@ int main(int argc, char** argv) {
     page.strokes.push_back(stroke);
     document.TouchPage(0);
 
-    ui::PageObjectBoundsCache cache;
-    const ui::PageObjectBounds initial = cache.ForPage(document, 0, controller.TransientGeneration());
+    cnote::render::PageObjectBoundsCache cache;
+    const cnote::render::PageObjectBounds initial = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(initial.images.size() == 1U && initial.texts.size() == 1U
             && initial.latexes.size() == 1U && initial.strokes.size() == 1U,
         "bounds cover every object kind");
@@ -256,7 +256,7 @@ int main(int argc, char** argv) {
     controller.MoveSelectionBy(0, { 0.0f, 500.0f });
     controller.CommitPageGesture();
 
-    const ui::PageObjectBounds moved = cache.ForPage(document, 0, controller.TransientGeneration());
+    const cnote::render::PageObjectBounds moved = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(cache.RecomputeCount() == 2U, "move commit invalidates the cached page");
     CheckFresh(cache, document, 0, controller.TransientGeneration(), "moved bounds match a cold measurement");
     Check(Near(moved.strokes[0].top, initial.strokes[0].top + 500.0f), "stroke bounds move with the object");
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
     Check(controller.Undo(), "undo restores the move");
     CheckFresh(cache, document, 0, controller.TransientGeneration(), "undo restores the original cached bounds");
     Check(cache.RecomputeCount() == 3U, "undo invalidates the cached page");
-    const ui::PageObjectBounds restored = cache.ForPage(document, 0, controller.TransientGeneration());
+    const cnote::render::PageObjectBounds restored = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(SameBounds(restored.strokes, initial.strokes) && SameBounds(restored.images, initial.images)
             && SameBounds(restored.texts, initial.texts) && SameBounds(restored.latexes, initial.latexes),
         "undone bounds equal the original measurement");
@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
         edited.content = u"a much longer line of text than before, for bounds";
         controller.CommitTextEdit(std::move(edited));
     }
-    const ui::PageObjectBounds afterText = cache.ForPage(document, 0, controller.TransientGeneration());
+    const cnote::render::PageObjectBounds afterText = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(cache.RecomputeCount() == 4U, "text edit invalidates the cached page");
     CheckFresh(cache, document, 0, controller.TransientGeneration(), "edited text bounds match a cold measurement");
     Check(afterText.texts[0].right > initial.texts[0].right + 1.0f, "longer text has wider bounds");
@@ -330,7 +330,7 @@ int main(int argc, char** argv) {
     // (d) LaTeX edit invalidates and undo restores.
     Check(controller.BeginLatexEdit(0, 0), "LaTeX edit begins");
     controller.CommitLatexEdit(QStringLiteral("x+y+z+w"));
-    const ui::PageObjectBounds afterLatex = cache.ForPage(document, 0, controller.TransientGeneration());
+    const cnote::render::PageObjectBounds afterLatex = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(cache.RecomputeCount() == 6U, "LaTeX edit invalidates the cached page");
     CheckFresh(cache, document, 0, controller.TransientGeneration(), "edited LaTeX bounds match a cold measurement");
     Check(std::abs(afterLatex.latexes[0].right - afterLatex.latexes[0].left)
@@ -345,7 +345,7 @@ int main(int argc, char** argv) {
     ui::NewPageDraft draft {};
     Check(controller.InsertPages(0, 1, draft) == 0U, "page inserted before the document");
     Check(document.PageCount() == 2U, "document has two pages");
-    const ui::PageObjectBounds inserted = cache.ForPage(document, 0, controller.TransientGeneration());
+    const cnote::render::PageObjectBounds inserted = cache.ForPage(document, 0, controller.TransientGeneration());
     Check(inserted.images.empty() && inserted.texts.empty() && inserted.latexes.empty()
             && inserted.strokes.empty(),
         "new page has no cached objects under the old index");

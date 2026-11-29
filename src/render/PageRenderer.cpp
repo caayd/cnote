@@ -214,112 +214,26 @@ std::uint64_t HashFloat(std::uint64_t hash, float value) {
 
 namespace {
 
-// Conservative page-unit bounds used by the cullRect fast path: objects whose
-// work.  Stroke bounds are inflated by the pen's half width.
-bool StrokeIntersectsCull(const Stroke& stroke, const QRectF& cull) {
-    if (stroke.points.empty()) {
+// Bounds-based cull test for the region/tile fast path.  The bounds themselves
+// are conservative (render::MeasurePageObjectBounds): a miss here can only
+// skip an object whose ink cannot reach the region.
+bool BoundsIntersect(const ObjectBounds& bounds, const QRectF& cull, float margin) {
+    if (!bounds.valid) {
         return false;
     }
-    const float margin = stroke.style.width * 0.5f + 1.0f;
-    float minX = stroke.points.front().x;
-    float minY = stroke.points.front().y;
-    float maxX = minX;
-    float maxY = minY;
-    for (const Vec2& point : stroke.points) {
-        minX = std::min(minX, point.x);
-        minY = std::min(minY, point.y);
-        maxX = std::max(maxX, point.x);
-        maxY = std::max(maxY, point.y);
-    }
-    return QRectF(minX - margin, minY - margin,
-        (maxX - minX) + margin * 2.0, (maxY - minY) + margin * 2.0).intersects(cull);
+    return QRectF(
+        bounds.left - margin,
+        bounds.top - margin,
+        (bounds.right - bounds.left) + margin * 2.0f,
+        (bounds.bottom - bounds.top) + margin * 2.0f)
+        .intersects(cull);
 }
 
-bool ImageIntersectsCull(const PageImage& image, const QRectF& cull) {
-    // Rotated bounds: transform the four corners about the centre.
-    const float radians = image.rotationDegrees * (3.14159265358979323846f / 180.0f);
-    const float sine = std::sin(radians);
-    const float cosine = std::cos(radians);
-    const float centerX = image.x + image.width * 0.5f;
-    const float centerY = image.y + image.height * 0.5f;
-    float minX = std::numeric_limits<float>::max();
-    float minY = std::numeric_limits<float>::max();
-    float maxX = std::numeric_limits<float>::lowest();
-    float maxY = std::numeric_limits<float>::lowest();
-    for (const Vec2 corner : { Vec2 { image.x, image.y }, Vec2 { image.x + image.width, image.y },
-             Vec2 { image.x + image.width, image.y + image.height }, Vec2 { image.x, image.y + image.height } }) {
-        const float dx = corner.x - centerX;
-        const float dy = corner.y - centerY;
-        const float rx = centerX + (dx * cosine) - (dy * sine);
-        const float ry = centerY + (dx * sine) + (dy * cosine);
-        minX = std::min(minX, rx);
-        minY = std::min(minY, ry);
-        maxX = std::max(maxX, rx);
-        maxY = std::max(maxY, ry);
-    }
-    return QRectF(minX, minY, maxX - minX, maxY - minY).intersects(cull);
-}
-
-bool TextIntersectsCull(const PageText& text, float pageWidth, const QRectF& cull) {
-    const text::QtTextBounds bounds = text::MeasurePageTextBoundsQt(text, pageWidth);
-    float minX = bounds.left;
-    float minY = bounds.top;
-    float maxX = bounds.right;
-    float maxY = bounds.bottom;
-    if (std::abs(text.rotationDegrees) > 0.0001f) {
-        const float radians = text.rotationDegrees * (3.14159265358979323846f / 180.0f);
-        const float sine = std::sin(radians);
-        const float cosine = std::cos(radians);
-        const float centerX = (bounds.left + bounds.right) * 0.5f;
-        const float centerY = (bounds.top + bounds.bottom) * 0.5f;
-        minX = std::numeric_limits<float>::max();
-        minY = std::numeric_limits<float>::max();
-        maxX = std::numeric_limits<float>::lowest();
-        maxY = std::numeric_limits<float>::lowest();
-        for (const Vec2 corner : { Vec2 { bounds.left, bounds.top }, Vec2 { bounds.right, bounds.top },
-                 Vec2 { bounds.right, bounds.bottom }, Vec2 { bounds.left, bounds.bottom } }) {
-            const float dx = corner.x - centerX;
-            const float dy = corner.y - centerY;
-            minX = std::min(minX, centerX + (dx * cosine) - (dy * sine));
-            minY = std::min(minY, centerY + (dx * sine) + (dy * cosine));
-            maxX = std::max(maxX, centerX + (dx * cosine) - (dy * sine));
-            maxY = std::max(maxY, centerY + (dx * sine) + (dy * cosine));
-        }
-    }
-    return QRectF(minX, minY, maxX - minX, maxY - minY).intersects(cull);
-}
-
-bool LatexIntersectsCull(const PageLatex& latex, const QRectF& cull) {
-    const latex::FormulaMetrics metrics = latex::Measure(latex::Parse(latex));
-    float minX = latex.x;
-    float minY = latex.y;
-    float maxX = latex.x + metrics.width;
-    float maxY = latex.y + metrics.height;
-    if (std::abs(latex.rotationDegrees) > 0.0001f) {
-        const float radians = latex.rotationDegrees * (3.14159265358979323846f / 180.0f);
-        const float sine = std::sin(radians);
-        const float cosine = std::cos(radians);
-        const float centerX = (minX + maxX) * 0.5f;
-        const float centerY = (minY + maxY) * 0.5f;
-        float outMinX = std::numeric_limits<float>::max();
-        float outMinY = std::numeric_limits<float>::max();
-        float outMaxX = std::numeric_limits<float>::lowest();
-        float outMaxY = std::numeric_limits<float>::lowest();
-        for (const Vec2 corner : { Vec2 { minX, minY }, Vec2 { maxX, minY }, Vec2 { maxX, maxY }, Vec2 { minX, maxY } }) {
-            const float dx = corner.x - centerX;
-            const float dy = corner.y - centerY;
-            outMinX = std::min(outMinX, centerX + (dx * cosine) - (dy * sine));
-            outMinY = std::min(outMinY, centerY + (dx * sine) + (dy * cosine));
-            outMaxX = std::max(outMaxX, centerX + (dx * cosine) - (dy * sine));
-            outMaxY = std::max(outMaxY, centerY + (dx * sine) + (dy * cosine));
-        }
-        minX = outMinX;
-        minY = outMinY;
-        maxX = outMaxX;
-        maxY = outMaxY;
-    }
-    return QRectF(minX, minY, maxX - minX, maxY - minY).intersects(cull);
-}
+// The pre-bounds-cache cull inflated a stroke's raw points by half the pen
+// width plus one page unit; cached stroke bounds already carry the half width,
+// so keep the extra unit for antialiasing parity at tile edges.  Image, text
+// and LaTeX bounds are the measured box itself, exactly as before.
+constexpr float kStrokeCullMarginPageUnits = 1.0f;
 
 }  // namespace
 
@@ -584,9 +498,27 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
         return std::binary_search(list.begin(), list.end(), index);
     };
 
+    // Cull bounds come from the caller's content-keyed cache when it supplied
+    // them; otherwise measure the page once for this render.  Either way the
+    // per-object test is O(1) - no stroke's points are walked per region.
+    std::optional<PageObjectBounds> measuredBounds;
+    const PageObjectBounds* bounds = params.objectBounds;
+    if (params.cullRect.has_value()) {
+        const bool boundsMatch = bounds != nullptr
+            && bounds->images.size() == page.images.size()
+            && bounds->texts.size() == page.texts.size()
+            && bounds->latexes.size() == page.latexes.size()
+            && bounds->strokes.size() == page.strokes.size();
+        if (!boundsMatch) {
+            measuredBounds.emplace(MeasurePageObjectBounds(page));
+            bounds = &*measuredBounds;
+        }
+    }
+
     for (std::size_t index = 0; index < page.images.size(); ++index) {
         if (excluded(params.excluded.images, index)
-            || (params.cullRect.has_value() && !ImageIntersectsCull(page.images[index], *params.cullRect))) {
+            || (params.cullRect.has_value()
+                && !BoundsIntersect(bounds->images[index], *params.cullRect, 0.0f))) {
             continue;
         }
         PaintImage(painter, page.images[index], params, pendingOpacity(params.pendingErase.images, index));
@@ -594,7 +526,8 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
 
     for (std::size_t index = 0; index < page.texts.size(); ++index) {
         if (excluded(params.excluded.texts, index)
-            || (params.cullRect.has_value() && !TextIntersectsCull(page.texts[index], page.width, *params.cullRect))) {
+            || (params.cullRect.has_value()
+                && !BoundsIntersect(bounds->texts[index], *params.cullRect, 0.0f))) {
             continue;
         }
         PaintText(painter, page.texts[index], page.width, scale, params.textPixelRatio,
@@ -603,7 +536,8 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
 
     for (std::size_t index = 0; index < page.latexes.size(); ++index) {
         if (excluded(params.excluded.latexes, index)
-            || (params.cullRect.has_value() && !LatexIntersectsCull(page.latexes[index], *params.cullRect))) {
+            || (params.cullRect.has_value()
+                && !BoundsIntersect(bounds->latexes[index], *params.cullRect, 0.0f))) {
             continue;
         }
         PaintLatex(painter, page.latexes[index], scale, pendingOpacity(params.pendingErase.latexes, index));
@@ -611,7 +545,9 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
 
     for (std::size_t index = 0; index < page.strokes.size(); ++index) {
         if (excluded(params.excluded.strokes, index)
-            || (params.cullRect.has_value() && !StrokeIntersectsCull(page.strokes[index], *params.cullRect))) {
+            || (params.cullRect.has_value()
+                && !BoundsIntersect(
+                    bounds->strokes[index], *params.cullRect, kStrokeCullMarginPageUnits))) {
             continue;
         }
         PaintStrokePreview(painter, page.strokes[index], params, pendingOpacity(params.pendingErase.strokes, index));
@@ -789,13 +725,17 @@ QImage RenderPageSurfaceRegionPixels(const Page& page, const PageRenderParams& p
 }
 std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& params) {
     // Signature contract: the cached surface is re-rendered when this value
-    // changes.  Committed mutations all bump params.contentRevision, so the
-    // content part is a structural fingerprint - container sizes and storage
-    // identities plus per-object headers - instead of a deep hash of every
-    // stroke point.  In-place edits that bypass the revision (mid-gesture
-    // moves/transforms) only ever touch objects the caller lists in
-    // params.excluded, which stay out of the fingerprint exactly like they
-    // stayed out of the old deep hash.
+    // changes.  It is a content-key fingerprint, not a structural hash: every
+    // committed mutation of a page bumps Document::PageEpoch (PageRenderParams::
+    // contentRevision) and every in-place gesture mutation bumps the page-scoped
+    // transient generation, so rehashing object headers, text and LaTeX on every
+    // warm paint answers nothing the keys do not already answer.  The audit that
+    // removed the per-object hash (PERF-031) found no mutation path that changes
+    // rendered content without bumping one of those two keys; see
+    // PageSurfaceKeyTests for the per-kind coverage.  What remains below is
+    // O(1) in the page's objects (plus the exclusion/pending lists) and covers
+    // everything else that changes the raster: render settings, the LaTeX engine
+    // lifetime, the stored background raster and the PDF background source.
     std::uint64_t hash = 14695981039346656037ULL;
     hash = HashFloat(hash, page.width);
     hash = HashFloat(hash, page.height);
@@ -806,9 +746,13 @@ std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& par
     hash = HashFloat(hash, params.dashLength);
     hash = HashFloat(hash, params.dashGap);
     hash = HashValue(hash, params.contentRevision);
+    hash = HashValue(hash, params.transientGeneration);
+    // A re-initialized LaTeX engine may lay formulas out differently; cached
+    // surfaces rendered by the previous engine lifetime are not reusable.
+    hash = HashValue(hash, latex::EngineGeneration());
     // Exclusion lists are part of the signature; excluded objects' content is
-    // not, so mutating an excluded object (a dragged selection, the object
-    // under edit) does not invalidate the surface.
+    // not painted, so mutating one (a dragged selection, the object under edit)
+    // does not invalidate the surface.
     const auto hashIndices = [&hash](const std::vector<std::size_t>& list) {
         hash = HashValue(hash, list.size());
         for (const std::size_t index : list) {
@@ -819,23 +763,14 @@ std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& par
     hashIndices(params.excluded.texts);
     hashIndices(params.excluded.latexes);
     hashIndices(params.excluded.strokes);
-    const auto excluded = [](const std::vector<std::size_t>& list, std::size_t index) {
-        return std::binary_search(list.begin(), list.end(), index);
-    };
-    const auto hashPending = [&hash](const std::vector<std::size_t>& pending) {
-        hash = HashValue(hash, pending.size());
-        for (const std::size_t index : pending) {
-            hash = HashValue(hash, index);
-        }
-    };
-    hashPending(params.pendingErase.images);
-    hashPending(params.pendingErase.texts);
-    hashPending(params.pendingErase.latexes);
-    hashPending(params.pendingErase.strokes);
+    hashIndices(params.pendingErase.images);
+    hashIndices(params.pendingErase.texts);
+    hashIndices(params.pendingErase.latexes);
+    hashIndices(params.pendingErase.strokes);
 
-    // Storage identities pin the page instance and its containers, so a fresh
-    // document at the same revision (load, attach, undo of everything) cannot
-    // collide with a previous page's cached signature.
+    // The stored background raster is painted, not keyed by an object: pin its
+    // identity so a replaced or resized raster invalidates the surface even
+    // before its page epoch is observed.
     hash = HashValue(hash, page.raster.width);
     hash = HashValue(hash, page.raster.height);
     hash = HashValue(hash, page.raster.stride);
@@ -848,80 +783,6 @@ std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& par
     hash = HashValue(hash, static_cast<std::uint32_t>(page.sourcePdfPageIndex));
     if (params.pdfBackground != nullptr) {
         hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(params.pdfBackground));
-    }
-
-    hash = HashValue(hash, page.images.size());
-    hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(page.images.data()));
-    for (std::size_t index = 0; index < page.images.size(); ++index) {
-        if (excluded(params.excluded.images, index)) {
-            continue;
-        }
-        const PageImage& image = page.images[index];
-        hash = HashFloat(hash, image.x);
-        hash = HashFloat(hash, image.y);
-        hash = HashFloat(hash, image.width);
-        hash = HashFloat(hash, image.height);
-        hash = HashFloat(hash, image.rotationDegrees);
-        hash = HashValue(hash, image.pixelWidth);
-        hash = HashValue(hash, image.pixelHeight);
-        hash = HashValue(hash, image.stride);
-        hash = HashValue(hash, image.pixels.size());
-        hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(image.pixels.data()));
-    }
-
-    hash = HashValue(hash, page.texts.size());
-    hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(page.texts.data()));
-    for (std::size_t index = 0; index < page.texts.size(); ++index) {
-        if (excluded(params.excluded.texts, index)) {
-            continue;
-        }
-        const PageText& text = page.texts[index];
-        hash = HashValue(hash, text::TextLayoutSignature(text));
-        hash = HashFloat(hash, text.x);
-        hash = HashFloat(hash, text.y);
-        hash = HashFloat(hash, text.width);
-        hash = HashFloat(hash, text.rotationDegrees);
-    }
-
-    hash = HashValue(hash, page.latexes.size());
-    hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(page.latexes.data()));
-    for (std::size_t index = 0; index < page.latexes.size(); ++index) {
-        if (excluded(params.excluded.latexes, index)) {
-            continue;
-        }
-        const PageLatex& latex = page.latexes[index];
-        hash = HashFloat(hash, latex.x);
-        hash = HashFloat(hash, latex.y);
-        hash = HashFloat(hash, latex.fontSize);
-        hash = HashValue(hash, latex.color);
-        hash = HashFloat(hash, latex.rotationDegrees);
-        for (char16_t unit : latex.content) {
-            hash = HashValue(hash, static_cast<std::uint16_t>(unit));
-        }
-    }
-
-    hash = HashValue(hash, page.strokes.size());
-    hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(page.strokes.data()));
-    for (std::size_t index = 0; index < page.strokes.size(); ++index) {
-        if (excluded(params.excluded.strokes, index)) {
-            continue;
-        }
-        const Stroke& stroke = page.strokes[index];
-        hash = HashValue(hash, stroke.style.color);
-        hash = HashFloat(hash, stroke.style.width);
-        hash = HashValue(hash, stroke.style.dotted);
-        hash = HashFloat(hash, stroke.smoothing);
-        hash = HashFloat(hash, stroke.sampling.streamline);
-        hash = HashFloat(hash, stroke.sampling.spacing);
-        hash = HashValue(hash, stroke.points.size());
-        hash = HashValue(hash, stroke.pressures.size());
-        hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(stroke.points.data()));
-        if (!stroke.points.empty()) {
-            hash = HashFloat(hash, stroke.points.front().x);
-            hash = HashFloat(hash, stroke.points.front().y);
-            hash = HashFloat(hash, stroke.points.back().x);
-            hash = HashFloat(hash, stroke.points.back().y);
-        }
     }
 
     return hash;

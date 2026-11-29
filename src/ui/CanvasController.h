@@ -92,6 +92,13 @@ public:
     // Document::PageEpoch only changes when the gesture commits, so caches
     // derived from page geometry must key on both.
     [[nodiscard]] virtual std::uint64_t TransientGeneration() const = 0;
+    // In-place revision of one page's content for renderer cache keys: 0 when
+    // its committed page epoch is the only cached version, nonzero while a
+    // gesture mutates it and after an in-place restore.  The controller reads
+    // the shared session record, so every view sees the same value and a
+    // gesture in one window invalidates another window's cache of that page
+    // (including a cancel, which restores without an epoch bump).
+    [[nodiscard]] virtual std::uint64_t PageTransientGeneration(std::size_t pageIndex) const = 0;
 
     // Freehand stroke lifecycle. CanvasWidget owns the per-view page scale and
     // segments strokes at page boundaries; it always calls

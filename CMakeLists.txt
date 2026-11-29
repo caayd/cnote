@@ -242,7 +242,6 @@ find_package(Qt6 6.11.2 REQUIRED COMPONENTS Widgets GuiPrivate)
 
 add_library(cnote_ui
     src/ui/CanvasWidget.cpp
-    src/ui/PageObjectBounds.cpp
     src/ui/SelectionGeometry.cpp
     src/ui/InlineMathTextEdit.cpp
     src/ui/LayoutQt.cpp
@@ -427,6 +426,7 @@ add_library(cnote_services
     src/text/InlineMathQt.cpp
     src/latex/LatexCompletion.cpp
     src/render/PageRenderer.cpp
+    src/render/PageObjectBounds.cpp
     src/selection/StrokeSmoothing.cpp
     src/selection/InkOutline.cpp
     src/selection/ShapeRecognition.cpp
@@ -1221,6 +1221,28 @@ set_tests_properties(page_object_bounds_qt PROPERTIES TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 if(WIN32)
     cnote_stage_test_runtime(cnote_page_object_bounds_tests)
+endif()
+
+# --- Page surface content key and region cull bounds (PERF-031/072) ----------
+# The surface key is the page epoch plus page-scoped transient generation and
+# the other raster inputs, so a warm hit hashes no text/LaTeX; every mutation
+# kind must invalidate it.  Region/tile renders cull from the same cached
+# object bounds the eraser uses instead of walking every stroke per tile.
+# Asserts the per-kind invalidation, one bounds measurement across many tiles,
+# and byte-exact parity between a culled tile and an unculled paint of it.
+add_executable(cnote_page_surface_key_tests tests/PageSurfaceKeyTests.cpp)
+target_compile_definitions(cnote_page_surface_key_tests PRIVATE
+    CNOTE_LATEX_RES_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/third_party/microtex/res")
+target_compile_features(cnote_page_surface_key_tests PRIVATE cxx_std_20)
+target_compile_options(cnote_page_surface_key_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
+)
+target_link_libraries(cnote_page_surface_key_tests PRIVATE cnote_ui Qt6::Widgets)
+add_test(NAME page_surface_key_qt COMMAND cnote_page_surface_key_tests)
+set_tests_properties(page_surface_key_qt PROPERTIES TIMEOUT 180
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
+if(WIN32)
+    cnote_stage_test_runtime(cnote_page_surface_key_tests)
 endif()
 
 # --- Selection gesture geometry cache (PERF-018/019/020) ---------------------

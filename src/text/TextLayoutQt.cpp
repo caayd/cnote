@@ -55,6 +55,11 @@ std::uint64_t& DocumentBuilds() {
     return builds;
 }
 
+std::uint64_t& SignatureCalls() {
+    static std::uint64_t calls = 0;
+    return calls;
+}
+
 // Builds the document exactly like the live editor configures its own at
 // view zoom `layoutScale` (CanvasWidget::ShowTextOverlay): fonts scaled by
 // it, word-or-anywhere wrapping for fixed-width objects, no wrapping for
@@ -359,7 +364,12 @@ QTextDocument& PreparedDrawDocument(const PageText& text, float layoutScale) {
 }  // namespace
 
 std::uint64_t TextLayoutSignature(const PageText& text) {
+    ++SignatureCalls();
     return LayoutSignature(text);
+}
+
+std::uint64_t TextLayoutSignatureCalls() {
+    return SignatureCalls();
 }
 
 QtTextLayout LayoutPageTextQt(const PageText& text, float pageWidth) {

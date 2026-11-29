@@ -102,4 +102,8 @@ void DrawPageTextQt(QPainter& painter, const PageText& text, float pageWidth, fl
 // The page width is not part of it: it does not affect how text lays out.
 [[nodiscard]] std::uint64_t TextLayoutSignature(const PageText& text);
 
+// Diagnostics: calls to TextLayoutSignature (the content hash itself), so a
+// regression test can prove a warm page-surface hit hashes no text.
+[[nodiscard]] std::uint64_t TextLayoutSignatureCalls();
+
 }  // namespace cnote::text

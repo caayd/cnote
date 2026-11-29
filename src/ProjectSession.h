@@ -1,5 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <unordered_map>
+#include <utility>
+
 #include "Document.h"
 
 namespace cnote {
@@ -105,6 +111,56 @@ struct ProjectSession {
     // here invalidates every view, including aborts driven from elsewhere in
     // the controller.
     std::uint64_t transientGeneration = 0;
+    // Per-page in-place revisions, keyed by Document::PageEpoch.  Epochs are
+    // process-unique and travel with their page through insert/remove/reorder,
+    // so this survives page-index shifts; an entry for an epoch the document
+    // no longer holds (the page changed committed content or left) is pruned
+    // when the map outgrows the page count.  Every view reads the same session
+    // record, so a gesture in one window invalidates another window's cache of
+    // that page - including after an in-place cancel, which bumps without an
+    // epoch change.  Revisions are recorded sparsely: pages never touched in
+    // place have no entry and report 0.
+    std::unordered_map<std::uint64_t, std::uint64_t> pageTransientRevisions {};
+
+    // In-place revision of the page currently at `pageIndex`: 0 when its
+    // committed epoch is the only version anyone can have cached.
+    [[nodiscard]] std::uint64_t PageTransientRevision(std::size_t pageIndex) const {
+        if (pageIndex >= document.PageCount()) {
+            return 0U;
+        }
+        const auto found = pageTransientRevisions.find(document.PageEpoch(pageIndex));
+        return found != pageTransientRevisions.end() ? found->second : 0U;
+    }
+
+    // Records that `pageIndex` changed in place without an epoch bump.  Also
+    // advances the session-wide counter, which caches that cannot use a page
+    // epoch (the object-bounds cache) key on.
+    void BumpPageTransient(std::size_t pageIndex) {
+        ++transientGeneration;
+        if (pageIndex >= document.PageCount()) {
+            return;
+        }
+        pageTransientRevisions[document.PageEpoch(pageIndex)] = transientGeneration;
+        if (pageTransientRevisions.size() > document.PageCount()) {
+            PrunePageTransients();
+        }
+    }
+
+private:
+    // Drops revisions whose epoch is no longer one of the document's pages.
+    // Runs only when stale entries accumulate, never per gesture sample.
+    void PrunePageTransients() {
+        std::unordered_map<std::uint64_t, std::uint64_t> live;
+        live.reserve(std::min(pageTransientRevisions.size(), document.PageCount()));
+        for (std::size_t index = 0; index < document.PageCount(); ++index) {
+            const std::uint64_t epoch = document.PageEpoch(index);
+            if (const auto found = pageTransientRevisions.find(epoch);
+                found != pageTransientRevisions.end()) {
+                live.emplace(epoch, found->second);
+            }
+        }
+        pageTransientRevisions = std::move(live);
+    }
 };
 
 } // namespace cnote
