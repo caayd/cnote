@@ -341,72 +341,9 @@ else()
 endif()
 target_link_libraries(cnote PRIVATE cnote_ui)
 
-# MicroTeX's font/XML resources ship as real files next to the executable.
-add_custom_command(TARGET cnote POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/microtex/res"
-        "$<TARGET_FILE_DIR:cnote>/latex-res"
-)
-if(WIN32)
-    add_custom_command(TARGET cnote POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:pdfium>"
-            "$<TARGET_FILE_DIR:cnote>/pdfium.dll"
-    )
-endif()
-
-# -- Build-tree Qt plugin staging ---------------------------------------------
-# A bare launch of the freshly built executable must find Qt's platform plugin
-# without QT_PLUGIN_PATH.  Qt resolves its plugin root relative to the Qt6Core
-# library it loads; with the runtime staged beside the executable that is
-# <exe-dir>/plugins - the same relative layout the installed package produces
-# through qt.conf.  Only the groups an interactive run needs are copied:
-# platforms (qwindows/qxcb plus qoffscreen for headless runs), imageformats and
-# styles (without the native style plugin Qt falls back to Fusion).
-# platforminputcontexts is not staged: nothing in the run path requires an IME
-# plugin.  This is deliberately not windeployqt: the install/deploy script
-# below stays authoritative for the packaged layout.
-foreach(_cnote_plugin_dir platforms imageformats styles)
-    if(EXISTS "${_cnote_plugins}/${_cnote_plugin_dir}")
-        add_custom_command(TARGET cnote POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_directory
-                "${_cnote_plugins}/${_cnote_plugin_dir}"
-                "$<TARGET_FILE_DIR:cnote>/plugins/${_cnote_plugin_dir}")
-    endif()
-endforeach()
-if(WIN32)
-    # The Qt runtime DLLs are copied next to the executable so a `--target
-    # cnote` build is self-contained (the test targets stage the same files
-    # for themselves below).  Qt6Svg is included because the staged qsvg
-    # imageformats plugin links it.
-    get_target_property(_cnote_qt_core_location Qt6::Core IMPORTED_LOCATION)
-    get_filename_component(_cnote_qt_bin_dir "${_cnote_qt_core_location}" DIRECTORY)
-    foreach(_cnote_runtime Qt6::Core Qt6::Gui Qt6::Widgets)
-        add_custom_command(TARGET cnote POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "$<TARGET_FILE:${_cnote_runtime}>"
-                "$<TARGET_FILE_DIR:cnote>")
-    endforeach()
-    if(EXISTS "${_cnote_qt_bin_dir}/Qt6Svg.dll")
-        add_custom_command(TARGET cnote POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${_cnote_qt_bin_dir}/Qt6Svg.dll"
-                "$<TARGET_FILE_DIR:cnote>/Qt6Svg.dll")
-    endif()
-    # The MinGW runtime DLLs ship in the compiler's bin directory, not the Qt
-    # kit's; without them beside the executable Windows resolves them from the
-    # ambient PATH and a mismatched copy fails with
-    # STATUS_ENTRYPOINT_NOT_FOUND at launch.
-    get_filename_component(_cnote_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    foreach(_cnote_runtime_dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
-        if(EXISTS "${_cnote_compiler_bin}/${_cnote_runtime_dll}")
-            add_custom_command(TARGET cnote POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${_cnote_compiler_bin}/${_cnote_runtime_dll}"
-                    "$<TARGET_FILE_DIR:cnote>")
-        endif()
-    endforeach()
-endif()
+# The build-tree runtime (MicroTeX resources, Qt plugins and DLLs, PDFium) is
+# staged once for every consumer by the shared staging target below, not by a
+# POST_BUILD copy on this target.
 
 
 # --- cnote_services: project codecs, settings, text layout, LaTeX, PDFium and
@@ -860,12 +797,6 @@ target_compile_options(cnote_chrome_tests PRIVATE
 # chrome's own SVG parser against; the application itself does not link it.
 find_package(Qt6 6.11.2 REQUIRED COMPONENTS Svg)
 target_link_libraries(cnote_chrome_tests PRIVATE cnote_ui cnote_model Qt6::Widgets Qt6::Svg)
-if(WIN32)
-    add_custom_command(TARGET cnote_chrome_tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:Qt6::Svg>"
-            "$<TARGET_FILE_DIR:cnote_chrome_tests>")
-endif()
 add_test(NAME chrome_qt COMMAND cnote_chrome_tests)
 set_tests_properties(chrome_qt PROPERTIES TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
@@ -1094,33 +1025,121 @@ endif()
 add_test(NAME headless_failures_qt COMMAND cnote_headless_failures_tests)
 set_tests_properties(headless_failures_qt PROPERTIES TIMEOUT 180)
 
-# --- Test runtime staging (test hygiene) --------------------------------------
-# A fresh build directory has no Qt, PDFium or MinGW runtime on PATH, so every Qt
-# test executable gets the DLLs it needs next to it.  Without this the suite
+# --- Build-tree runtime staging (test hygiene) --------------------------------
+# The application and the test executables load their runtime from the same
+# build-tree directory.  Every staged file is its own custom-command output
+# depending on its source, so a relink copies nothing, a changed SDK or resource
+# copies only that file, and a single-target test build still gets everything it
+# loads: the application, the listed tests and every test executable below
+# depend on the shared staging target.  (This replaces the POST_BUILD resource,
+# plugin and DLL copies that ran again after every link of every consumer.)
+#
+# All executables in this directory use the default runtime output directory,
+# which is the current binary directory for single-config generators.
+find_package(Qt6 6.11.2 REQUIRED COMPONENTS Test)
+get_property(_cnote_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_cnote_multi_config)
+    set(_cnote_stage_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+else()
+    set(_cnote_stage_dir "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+set(_cnote_stage_outputs "")
+
+# The staged file is the command's output.  Ninja's restat keeps the edge clean
+# when copy_if_different leaves an identical file untouched, and a deleted
+# staged file is copied again.
+function(_cnote_stage_file source destination)
+    add_custom_command(
+        OUTPUT "${destination}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${source}" "${destination}"
+        DEPENDS "${source}"
+        COMMENT "Staging ${source}"
+        VERBATIM)
+    set(_cnote_stage_outputs "${_cnote_stage_outputs};${destination}" PARENT_SCOPE)
+endfunction()
+
+# Stage a whole resource or plugin tree, one tracked output per file, so adding,
+# removing or editing a file only touches that file.
+function(_cnote_stage_tree source_root destination_root)
+    file(GLOB_RECURSE _cnote_stage_sources RELATIVE "${source_root}"
+        CONFIGURE_DEPENDS "${source_root}/*")
+    set(_outputs "")
+    foreach(_source IN LISTS _cnote_stage_sources)
+        set(_destination "${destination_root}/${_source}")
+        add_custom_command(
+            OUTPUT "${_destination}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${source_root}/${_source}" "${_destination}"
+            DEPENDS "${source_root}/${_source}"
+            COMMENT "Staging ${_source}"
+            VERBATIM)
+        list(APPEND _outputs "${_destination}")
+    endforeach()
+    set(_cnote_stage_outputs "${_cnote_stage_outputs};${_outputs}" PARENT_SCOPE)
+endfunction()
+
+# MicroTeX's font/XML resources ship as real files next to the executable.
+_cnote_stage_tree("${CMAKE_CURRENT_SOURCE_DIR}/third_party/microtex/res"
+    "${_cnote_stage_dir}/latex-res")
+
+# A bare launch of the freshly built executable must find Qt's platform plugin
+# without QT_PLUGIN_PATH.  Qt resolves its plugin root relative to the Qt6Core
+# library it loads; with the runtime staged beside the executable that is
+# <exe-dir>/plugins - the same relative layout the installed package produces
+# through qt.conf.  Only the groups an interactive run needs are staged:
+# platforms (qwindows/qxcb plus qoffscreen for headless runs), imageformats and
+# styles (without the native style plugin Qt falls back to Fusion).
+# platforminputcontexts is not staged: nothing in the run path requires an IME
+# plugin.  This is deliberately not windeployqt: the install/deploy script
+# below stays authoritative for the packaged layout.
+foreach(_cnote_plugin_dir platforms imageformats styles)
+    if(EXISTS "${_cnote_plugins}/${_cnote_plugin_dir}")
+        _cnote_stage_tree("${_cnote_plugins}/${_cnote_plugin_dir}"
+            "${_cnote_stage_dir}/plugins/${_cnote_plugin_dir}")
+    endif()
+endforeach()
+
+if(WIN32)
+    # The Qt and PDFium runtime DLLs are staged next to the executable so a
+    # `--target cnote` build is self-contained.  Qt6Svg is included because the
+    # staged qsvg imageformats plugin links it; Qt6Test for the test executables
+    # that use it.
+    foreach(_cnote_runtime_target Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6::Test pdfium)
+        if(TARGET ${_cnote_runtime_target})
+            # A target's file name is a target-dependent expression, which an
+            # OUTPUT may not use; the Windows DLL names are the target stem.
+            string(REPLACE "::" "" _cnote_runtime_stem "${_cnote_runtime_target}")
+            _cnote_stage_file("$<TARGET_FILE:${_cnote_runtime_target}>"
+                "${_cnote_stage_dir}/${_cnote_runtime_stem}.dll")
+        endif()
+    endforeach()
+    # The MinGW runtime DLLs ship in the compiler's bin directory, not the Qt
+    # kit's; without them beside the executable Windows resolves them from the
+    # ambient PATH and a mismatched copy fails with
+    # STATUS_ENTRYPOINT_NOT_FOUND at launch.
+    get_filename_component(_cnote_compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(_cnote_runtime_dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
+        if(EXISTS "${_cnote_compiler_bin}/${_cnote_runtime_dll}")
+            _cnote_stage_file("${_cnote_compiler_bin}/${_cnote_runtime_dll}"
+                "${_cnote_stage_dir}/${_cnote_runtime_dll}")
+        endif()
+    endforeach()
+endif()
+
+add_custom_target(cnote_stage_runtime ALL DEPENDS ${_cnote_stage_outputs})
+add_dependencies(cnote cnote_stage_runtime)
+
+# Test executables share the application's staged runtime; a single-target test
+# build (`--target cnote_chrome_tests`) stages it through this dependency.
+function(cnote_stage_test_runtime target)
+    add_dependencies(${target} cnote_stage_runtime)
+endfunction()
+
+# A fresh build directory has no Qt, PDFium or MinGW runtime on PATH, so every
+# Qt test executable gets the DLLs it needs next to it.  Without this the suite
 # result depends on the ambient PATH and on the order ctest happens to use
 # (observed as STATUS_ENTRYPOINT_NOT_FOUND / DLL-not-found flips between runs).
 if(WIN32)
-    function(cnote_stage_test_runtime target)
-        foreach(_cnote_runtime_target Qt6::Core Qt6::Gui Qt6::Widgets pdfium)
-            if(TARGET ${_cnote_runtime_target})
-                add_custom_command(TARGET ${target} POST_BUILD
-                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                        "$<TARGET_FILE:${_cnote_runtime_target}>"
-                        "$<TARGET_FILE_DIR:${target}>")
-            endif()
-        endforeach()
-        # From the compiler's bin directory, like the cnote target: the Qt kit
-        # does not ship the MinGW runtime.
-        foreach(_cnote_runtime_dll libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
-            if(EXISTS "${_cnote_compiler_bin}/${_cnote_runtime_dll}")
-                add_custom_command(TARGET ${target} POST_BUILD
-                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                        "${_cnote_compiler_bin}/${_cnote_runtime_dll}"
-                        "$<TARGET_FILE_DIR:${target}>")
-            endif()
-        endforeach()
-    endfunction()
-
     foreach(_cnote_test_target
         cnote_page_renderer_tests
         cnote_pdf_export_tests
@@ -1327,7 +1346,6 @@ endif()
 # (QTest on the QWindow: the platform -> QWidgetWindow -> QShortcutMap path) and
 # asserts tool switching, editor precedence, the quick popup/wheel/sidebar
 # commands and settings-driven remapping offscreen.
-find_package(Qt6 6.11.2 REQUIRED COMPONENTS Test)
 add_executable(cnote_shortcut_routing_tests tests/ShortcutRoutingTests.cpp)
 target_include_directories(cnote_shortcut_routing_tests PRIVATE src)
 target_compile_features(cnote_shortcut_routing_tests PRIVATE cxx_std_20)
@@ -1342,10 +1360,6 @@ set_tests_properties(shortcut_routing_qt PROPERTIES TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 if(WIN32)
     cnote_stage_test_runtime(cnote_shortcut_routing_tests)
-    add_custom_command(TARGET cnote_shortcut_routing_tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:Qt6::Test>"
-            "$<TARGET_FILE_DIR:cnote_shortcut_routing_tests>")
 endif()
 
 # --- Inline $...$ math in the text editor ------------------------------------
@@ -1364,10 +1378,6 @@ set_tests_properties(inline_math_editor_dpr15_qt PROPERTIES TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.5")
 if(WIN32)
     cnote_stage_test_runtime(cnote_inline_math_editor_tests)
-    add_custom_command(TARGET cnote_inline_math_editor_tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:Qt6::Test>"
-            "$<TARGET_FILE_DIR:cnote_inline_math_editor_tests>")
 endif()
 
 # --- Canvas input feel (precision scrolling and the configured cursor) --------
@@ -1433,8 +1443,4 @@ set_tests_properties(quick_popup_placement_dpr175_qt PROPERTIES TIMEOUT 120
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.75")
 if(WIN32)
     cnote_stage_test_runtime(cnote_quick_popup_tests)
-    add_custom_command(TARGET cnote_quick_popup_tests POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "$<TARGET_FILE:Qt6::Test>"
-            "$<TARGET_FILE_DIR:cnote_quick_popup_tests>")
 endif()
