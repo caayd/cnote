@@ -16,7 +16,8 @@
 #   2. configures with cmake/Pdfium.cmake's CNOTE_PDFIUM_ROOT contract;
 #   3. builds the cnote product target (the legacy Win32 frontend and its
 #      cnote_core/microtex-GDI targets were removed at cutover);
-#   4. runs the tests that need no display, then every remaining test.  Each
+#   4. runs the tests that need no display, then every remaining test, four at
+#      a time (CTest resource locks keep desktop-owning tests apart).  Each
 #      Qt test selects its own platform through its CTest ENVIRONMENT
 #      properties (offscreen everywhere except the Windows tests that need
 #      the native platform, which create no window or keep theirs off screen;
@@ -118,11 +119,11 @@ jobs:
 
       - name: Model and codec tests (no display)
         shell: bash
-        run: ctest --test-dir build -R "$HEADLESS_TESTS" --output-on-failure
+        run: ctest --test-dir build -R "$HEADLESS_TESTS" --parallel 4 --output-on-failure
 
       - name: Qt tests (platform selected per test)
         shell: bash
-        run: ctest --test-dir build -E "$HEADLESS_TESTS" --output-on-failure
+        run: ctest --test-dir build -E "$HEADLESS_TESTS" --parallel 4 --output-on-failure
 
   linux-x64:
     name: Linux x64 (GCC)
@@ -183,7 +184,7 @@ jobs:
         run: cmake --build build
 
       - name: Model and codec tests (no display)
-        run: ctest --test-dir build -R "$HEADLESS_TESTS" --output-on-failure
+        run: ctest --test-dir build -R "$HEADLESS_TESTS" --parallel 4 --output-on-failure
 
       - name: Qt tests (platform selected per test)
-        run: ctest --test-dir build -E "$HEADLESS_TESTS" --output-on-failure
+        run: ctest --test-dir build -E "$HEADLESS_TESTS" --parallel 4 --output-on-failure

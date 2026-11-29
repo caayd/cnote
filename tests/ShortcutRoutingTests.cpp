@@ -62,6 +62,7 @@
 #include <QWindow>
 #include <QtTest/QTest>
 
+#include "TestScratch.h"
 #include "Unicode.h"
 #include "document/SelectionClipboardCodec.h"
 #include "qt/QtMainWindow.h"
@@ -326,8 +327,7 @@ private:
 
 std::filesystem::path MakeTempDir(const std::string& name) {
     std::error_code error;
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path(error) / cnote::Utf8ToPath("cnote-shortcut-" + name);
+    const std::filesystem::path dir = cnote::test::UniqueScratchPath("cnote-shortcut-" + name);
     std::filesystem::remove_all(dir, error);
     std::filesystem::create_directories(dir, error);
     return dir;

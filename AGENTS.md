@@ -50,6 +50,11 @@ cmake --build --preset dev                     # or: --target cnote_chrome_tests
 ctest --preset dev                             # or: -R chrome_qt
 ```
 
+`ctest --preset dev` runs four jobs. Tests must not write to a fixed temp or
+settings path; use `tests/TestScratch.h` for a per-invocation directory. Wrap a
+test that owns desktop state (the clipboard, native window/foreground) in a
+`RESOURCE_LOCK`, and one that samples animation timing in `RUN_SERIAL`.
+
 - `dev` builds shared libraries through ccache, so a new worktree's first build mostly hits the cache (about
   20 s, about 90 MB). Always build with `--preset dev`; it sets `CCACHE_BASEDIR`, without which nothing is shared.
 - Never use a build directory configured in another checkout (the main clone's `build/` included): CMake build

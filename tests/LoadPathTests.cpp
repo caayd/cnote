@@ -4,19 +4,18 @@
 //
 // Fixtures are generated in a per-run scratch directory (no external files).
 
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <random>
 #include <string>
 #include <vector>
 
 #include "Document.h"
 #include "PdfBackend.h"
 #include "ProjectFile.h"
+#include "TestScratch.h"
 #include "document/FileIO.h"
 #include "qt/QtDocumentIo.h"
 
@@ -118,10 +117,7 @@ cnote::Document BuildBlankProject() {
 }  // namespace
 
 int main() {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path()
-        / ("cnote-load-path-"
-            + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count())
-            + "-" + std::to_string(std::random_device {}()));
+    const std::filesystem::path dir = cnote::test::UniqueScratchPath("cnote-load-path");
     std::error_code error;
     std::filesystem::create_directories(dir, error);
     if (error) {

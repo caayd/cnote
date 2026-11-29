@@ -103,6 +103,32 @@ bool WaitFor(const std::function<bool()>& predicate, int timeoutMs) {
     return predicate();
 }
 
+// The sidebar composes one visible thumbnail per event-loop tick and posts an
+// item repaint for each.  A test that counts renders or watches paint regions
+// must let that deferred pass finish first; otherwise a late item repaint
+// (several coalesced into the full visible band) is mistaken for the commit's
+// damage, and a render still queued from the first open runs after the warm
+// reopen.  Wait until no render has landed for a generous quiet window while
+// continuing to run the event loop the renders need.
+bool WaitForThumbnailQuiet(const cnote::ui::SidebarWidget& sidebar, int quietMs = 250) {
+    std::uint64_t last = sidebar.ThumbnailRenderCount();
+    QElapsedTimer quiet;
+    QElapsedTimer bound;
+    quiet.start();
+    bound.start();
+    while (bound.elapsed() < 5000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        const std::uint64_t now = sidebar.ThumbnailRenderCount();
+        if (now != last) {
+            last = now;
+            quiet.restart();
+        } else if (quiet.elapsed() >= quietMs) {
+            return true;
+        }
+    }
+    return false;
+}
+
 class PaintRegionWatcher : public QObject {
 public:
     QRect lastRegion {};
@@ -1432,6 +1458,7 @@ void TestSidebarThumbnailRenderingIsDeferred() {
     Check(!renderedWhileOpening, "opening animation frames compose no thumbnails");
     Check(WaitFor([&]() { return sidebar.ThumbnailRenderCount() > 0U; }, 3000),
         "visible thumbnails compose after the slide, outside paint");
+    Check(WaitForThumbnailQuiet(sidebar), "the visible thumbnail pass settles before the warm reopen");
     const std::uint64_t warmCount = sidebar.ThumbnailRenderCount();
 
     sidebar.SetOpen(false);
@@ -1545,6 +1572,7 @@ void TestSidebarCommitRepaintsOnlyChangedItems() {
     Check(WaitFor([&]() { return sidebar.SlideProgress() >= 0.999; }, 3000), "sidebar opens before the repaint test");
     static_cast<void>(sidebar.grab());
     Check(WaitFor([&]() { return sidebar.HasThumbnail(0); }, 3000), "the first thumbnail is ready");
+    Check(WaitForThumbnailQuiet(sidebar), "the visible thumbnail pass settles before the commit");
 
     PaintRegionWatcher watcher;
     sidebar.installEventFilter(&watcher);

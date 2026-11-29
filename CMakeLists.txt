@@ -492,12 +492,16 @@ add_test(NAME selection_clipboard_qt COMMAND cnote_selection_clipboard_tests)
 # 77) when another process owns the desktop clipboard; a real bridge regression
 # still fails when CNOTE_STRICT_CLIPBOARD=1 is exported. The CTest timeout is
 # the last-resort guard so a blocked clipboard call can never hold a runner.
+# The clipboard is desktop-wide state: serialize this test against any other
+# test that may one day publish to it, even though it is the only one today.
 if(WIN32)
     set_tests_properties(selection_clipboard_qt PROPERTIES TIMEOUT 180
+        RESOURCE_LOCK clipboard
         SKIP_RETURN_CODE 77
         ENVIRONMENT "QT_PLUGIN_PATH=${_cnote_plugins}")
 else()
     set_tests_properties(selection_clipboard_qt PROPERTIES TIMEOUT 180
+        RESOURCE_LOCK clipboard
         SKIP_RETURN_CODE 77
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 endif()
@@ -819,7 +823,10 @@ if(WIN32)
     )
     target_link_libraries(cnote_precision_touchpad_tests PRIVATE cnote_ui Qt6::Widgets)
     add_test(NAME precision_touchpad_qt COMMAND cnote_precision_touchpad_tests)
+    # Native input/window state: keep it away from the other native-window
+    # tests when CTest runs in parallel.
     set_tests_properties(precision_touchpad_qt PROPERTIES
+        RESOURCE_LOCK native_window
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 endif()
 
@@ -1044,7 +1051,10 @@ if(WIN32)
     )
     target_link_libraries(cnote_window_chrome_native_tests PRIVATE cnote_ui Qt6::Widgets user32 dwmapi)
     add_test(NAME window_chrome_native_qt COMMAND cnote_window_chrome_native_tests)
+    # Asserts foreground/activation state, which another native-window test
+    # running at the same time could disturb.
     set_tests_properties(window_chrome_native_qt PROPERTIES TIMEOUT 120
+        RESOURCE_LOCK native_window
         ENVIRONMENT "QT_PLUGIN_PATH=${_cnote_plugins}")
 endif()
 
@@ -1066,7 +1076,11 @@ if(WIN32)
 endif()
 add_dependencies(cnote_capture_cli_tests cnote)
 add_test(NAME capture_cli_qt COMMAND cnote_capture_cli_tests)
+# The child app runs on the native platform and the test asserts that none of
+# its windows becomes visible or takes the foreground; give it the desktop
+# alone, like the native window chrome test.
 set_tests_properties(capture_cli_qt PROPERTIES TIMEOUT 180
+    RESOURCE_LOCK native_window
     ENVIRONMENT "QT_PLUGIN_PATH=${_cnote_plugins}")
 
 # Headless runs report crashes, aborts and Qt messages on stderr with an exit
@@ -1380,11 +1394,15 @@ target_compile_options(cnote_input_feel_tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
 )
 target_link_libraries(cnote_input_feel_tests PRIVATE cnote_ui Qt6::Widgets)
+# These checks sample a running 90 ms scroll animation and assert the frame it
+# is in, so they must not be starved by other tests: run each alone.
 add_test(NAME input_feel_qt COMMAND cnote_input_feel_tests)
 set_tests_properties(input_feel_qt PROPERTIES TIMEOUT 120
+    RUN_SERIAL TRUE
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.0")
 add_test(NAME input_feel_dpr175_qt COMMAND cnote_input_feel_tests)
 set_tests_properties(input_feel_dpr175_qt PROPERTIES TIMEOUT 120
+    RUN_SERIAL TRUE
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins};QT_SCALE_FACTOR=1.75")
 if(WIN32)
     cnote_stage_test_runtime(cnote_input_feel_tests)
