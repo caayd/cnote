@@ -159,8 +159,15 @@ public:
     [[nodiscard]] const std::filesystem::path& path() const { return path_; }
 
     // Missing file: defaults.  Unreadable file: defaults.  Invalid fields keep
-    // the legacy ignore/clamp semantics.
+    // the legacy ignore/clamp semantics.  Settings parsed from a file whose
+    // stats are unchanged are shared with later stores, so opening a window
+    // does not reread and reparse what another window already has; a Save
+    // updates that shared copy from the bytes it committed.
     [[nodiscard]] Settings Load() const;
+
+    // Diagnostics: how many times Load() has read and parsed a settings file
+    // in this process.  A shared unchanged file does not count again.
+    [[nodiscard]] static std::uint64_t FileReadCount();
 
     // Writes `settings`, creating the destination directory first.  Returns
     // false when nothing was written; the previous file is never replaced by a

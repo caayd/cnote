@@ -59,6 +59,10 @@ class QtMainWindow : public QMainWindow {
 
 public:
     explicit QtMainWindow(cnote::AppManager& manager, QWidget* parent = nullptr);
+    // A view of an existing session (New View of This Project).  Attaching the
+    // session in construction means the view never creates and registers a
+    // throwaway blank document first.
+    QtMainWindow(cnote::AppManager& manager, std::shared_ptr<cnote::ProjectSession> session);
     ~QtMainWindow() override;
 
     // Loads a project or PDF, joining an already-open session for the same file.
@@ -125,6 +129,8 @@ protected:
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
 
 private:
+    QtMainWindow(cnote::AppManager& manager, std::shared_ptr<cnote::ProjectSession> session, QWidget* parent);
+
     // The reference frontend has no native caption on Windows: the band carries
     // the app's own minimize/maximize/close cluster and the title menu, and the
     // whole band hides with the toolbar.  Platforms that keep native decorations

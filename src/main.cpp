@@ -5,9 +5,10 @@
 // macOS QFileOpenEvent route through the same open-file path.
 //
 // Startup order matters: QApplication exists before MicroTeX is initialized
-// (the Qt adapter uses QFontDatabase/QPainter), the window and its caches are
-// destroyed before latex::Shutdown(), and Shutdown runs before the QApplication
-// object is destroyed.
+// (the Qt adapter uses QFontDatabase/QPainter), the startup file is opened
+// before the window is shown so the first frame already carries the document,
+// the window and its caches are destroyed before latex::Shutdown(), and
+// Shutdown runs before the QApplication object is destroyed.
 //
 // `--self-check[=<fixture>]` runs a non-interactive resource/load verification
 // for packaging without entering the event loop or showing dialogs.
@@ -451,6 +452,19 @@ int main(int argc, char** argv) {
         app.SetOpenHandler([&window](const std::filesystem::path& path) {
             static_cast<void>(window.OpenPath(path));
         });
+        // The startup file is opened before the window is shown: the first
+        // frame a native expose can paint already carries the document, so a
+        // file argument never flashes an untitled blank page first.
+        const std::filesystem::path& fileToOpen = selfCheck ? launch.selfCheckFixture : launch.openPath;
+        if (!fileToOpen.empty()) {
+            if (!window.OpenPath(fileToOpen)) {
+                if (selfCheck || capture) {
+                    std::fprintf(stderr, "%s: cannot open %s\n", selfCheck ? "self-check" : "capture",
+                        cnote::PathToUtf8(fileToOpen).c_str());
+                }
+                exitCode = 3;
+            }
+        }
         if (capture) {
             offscreen.SetPrimaryWindow(&window);
             if (const QScreen* screen = QGuiApplication::primaryScreen(); screen != nullptr) {
@@ -465,16 +479,6 @@ int main(int argc, char** argv) {
             }
         } else if (!selfCheck) {
             window.show();
-        }
-        const std::filesystem::path& fileToOpen = selfCheck ? launch.selfCheckFixture : launch.openPath;
-        if (!fileToOpen.empty()) {
-            if (!window.OpenPath(fileToOpen)) {
-                if (selfCheck || capture) {
-                    std::fprintf(stderr, "%s: cannot open %s\n", selfCheck ? "self-check" : "capture",
-                        cnote::PathToUtf8(fileToOpen).c_str());
-                }
-                exitCode = 3;
-            }
         }
 
         if (capture && exitCode == 0) {
