@@ -30,6 +30,11 @@ inline constexpr std::size_t kSurfaceRenderBytesPerPaint = 24U * 1024U * 1024U;
 // exceeds the budget render visible tiles of this size instead.
 inline constexpr int kPageTileSize = 1024;
 
+// Full-page raster a tiled page keeps as its zoom snapshot and pending-tile
+// backdrop: large enough to stretch acceptably for a few wheel ticks, small
+// enough to render once per page change without a visible stall.
+inline constexpr std::size_t kTiledBackdropBytes = 8U * 1024U * 1024U;
+
 // Aggregate byte budget for the lazily rendered PDF page backgrounds painted
 // on the canvas.
 inline constexpr std::size_t kPdfBackgroundCacheBytes = 48U * 1024U * 1024U;

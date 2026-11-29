@@ -1435,6 +1435,56 @@ int main(int argc, char** argv) {
                 <= cnote::render::kCanvasSurfaceCacheBytes + cnote::render::kSurfaceRenderBytesPerPaint,
             "committed-ink repaint keeps peak raster bytes bounded");
     }
+    // (j) Zoom ticks stretch a snapshot instead of rendering the page every
+    // tick: on page 0 (PendingStrokePage() reports 0 when no stroke is
+    // pending), from a view tiled at max zoom (its backdrop is the snapshot),
+    // and after a stroke committed at that zoom (the commit composites into
+    // the backdrop instead of dropping it).
+    {
+        cnote::AppManager zoomManager;
+        cnote::qt::QtDocumentController zoomController(zoomManager);
+        zoomController.NewBlankDocument();
+        ui::CanvasWidget zoomCanvas(zoomController);
+        zoomCanvas.resize(1200, 900);
+        zoomCanvas.SetTool(ui::Tool::Draw);
+        zoomCanvas.show();
+        zoomCanvas.CenterOnPage(0);
+        const auto settle = [&zoomCanvas]() {
+            Pump(300);
+            zoomCanvas.repaint();
+            // Backdrops deferred by the per-paint budget land on the next frame.
+            Pump(100);
+        };
+        const auto rendersOverTicks = [&zoomCanvas](int steps) {
+            const std::uint64_t before = zoomCanvas.SurfaceRenderCount();
+            const QPointF anchor = QRectF(zoomCanvas.rect()).center();
+            for (int tick = 0; tick < 3; ++tick) {
+                zoomCanvas.ZoomBySteps(steps, anchor);
+                zoomCanvas.repaint();
+            }
+            return zoomCanvas.SurfaceRenderCount() - before;
+        };
+        settle();
+        Check(rendersOverTicks(1) == 0U, "zoom ticks on page 0 stretch the snapshot instead of re-rendering");
+
+        zoomCanvas.SetZoom(ui::CanvasWidget::kMaxZoom);
+        settle();
+        Check(zoomCanvas.CachedTileCount() > 0U, "max zoom tiles the page");
+        Check(rendersOverTicks(-1) == 0U, "zoom ticks from a tiled view stretch its backdrop");
+
+        zoomCanvas.SetZoom(ui::CanvasWidget::kMaxZoom);
+        settle();
+        const QPointF strokeAt = QRectF(zoomCanvas.rect()).center();
+        SendMouse(zoomCanvas, QEvent::MouseButtonPress, strokeAt + QPointF(-30.0, 0.0),
+            Qt::LeftButton, Qt::LeftButton);
+        SendMouse(zoomCanvas, QEvent::MouseMove, strokeAt + QPointF(30.0, 0.0), Qt::NoButton, Qt::LeftButton);
+        SendMouse(zoomCanvas, QEvent::MouseButtonRelease, strokeAt + QPointF(30.0, 0.0),
+            Qt::LeftButton, Qt::NoButton);
+        QCoreApplication::processEvents();
+        zoomCanvas.repaint();
+        Check(zoomController.DocumentRef().PageAt(0).strokes.size() == 1U, "the tiled-zoom stroke committed");
+        Check(rendersOverTicks(-1) == 0U, "a stroke committed on a tiled page keeps its zoom backdrop");
+    }
     {
         cnote::AppManager nearbyManager;
         cnote::qt::QtDocumentController nearbyController(nearbyManager);

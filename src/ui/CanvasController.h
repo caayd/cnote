@@ -120,6 +120,8 @@ public:
 
     // In-progress stroke, for the live preview. Null when no stroke is active.
     [[nodiscard]] virtual const Stroke* PendingStroke() const = 0;
+    // Page of PendingStroke(); 0 when there is none, so test PendingStroke()
+    // before comparing it with a page index.
     [[nodiscard]] virtual std::size_t PendingStrokePage() const = 0;
 
     // --- editing (plan steps 5.5/5.6) -------------------------------------

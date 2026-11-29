@@ -2,7 +2,8 @@
 // QtDocumentController + CanvasWidget, drags across the baked-in text and
 // asserts the character boxes highlight, the selection commits as pdfText and
 // the copied text is readable - the restored reference behavior
-// (Selection.cpp:1360-1452, Clipboard.cpp:73-113).
+// (Selection.cpp:1360-1452, Clipboard.cpp:73-113).  It also pans a tiled PDF
+// page and checks the revealed area shows the PDF.
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QImage>
 #include <QMouseEvent>
 #include <QRegion>
@@ -549,6 +552,77 @@ int main(int argc, char** argv) {
                 && evictionController.PdfTextExtractionCount() == base + 66U,
               "the least recently used page was the one evicted");
         std::filesystem::remove(manyPath, ec);
+    }
+
+    // Panning a PDF page tiled at max zoom: every tile carries the PDF
+    // background over its whole rect, so the area a pan reveals matches a
+    // cold render of the same view instead of showing blank paper until the
+    // zoom changes.
+    {
+        const std::filesystem::path tiledPath = scratch / "tiled.pdf";
+        {
+            const std::vector<std::uint8_t> bytes = BuildDenseTextPdf(60, 120);
+            FILE* file = std::fopen(tiledPath.string().c_str(), "wb");
+            Check(file != nullptr, "the tiled-pan fixture is writable");
+            if (file != nullptr) {
+                std::fwrite(bytes.data(), 1U, bytes.size(), file);
+                std::fclose(file);
+            }
+        }
+        cnote::qt::QtDocumentController tiledController(manager);
+        std::string tiledError;
+        Check(tiledController.OpenFile(tiledPath, &tiledError), "the tiled-pan PDF opens");
+        // Shows the page at max zoom, moved by `pan` before any tile renders,
+        // and settles the zoom session so the paints render tiles at this scale.
+        const auto showTiled = [&tiledController](ui::CanvasWidget& view, const QPointF& pan) {
+            view.SetPdfBackgroundProvider(tiledController.PdfBackground());
+            view.resize(1200, 900);
+            view.show();
+            QCoreApplication::processEvents();
+            view.SetZoom(ui::CanvasWidget::kMaxZoom);
+            view.CenterOnPage(0);
+            view.PanBy(pan);
+            QElapsedTimer settle;
+            settle.start();
+            while (settle.elapsed() < 250) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            view.repaint();
+        };
+        // The fixture's text sits on the page's left side: pan right and down
+        // so the revealed strip lies inside tiles the first view only partly
+        // showed.
+        const QPointF pan(500.0, 400.0);
+        ui::CanvasWidget panned(tiledController);
+        showTiled(panned, QPointF());
+        Check(panned.CachedTileCount() > 0U, "max zoom tiles the PDF page");
+        panned.PanBy(pan);
+        panned.repaint();
+        const QImage pannedImage = panned.grab().toImage();
+
+        ui::CanvasWidget cold(tiledController);
+        showTiled(cold, pan);
+        const QImage coldImage = cold.grab().toImage();
+
+        int coldInk = 0;
+        int missingInk = 0;
+        if (coldImage.size() == pannedImage.size()) {
+            for (int y = 0; y < coldImage.height(); ++y) {
+                for (int x = 0; x < coldImage.width(); ++x) {
+                    if (qGray(coldImage.pixel(x, y)) < 96) {
+                        ++coldInk;
+                        if (qGray(pannedImage.pixel(x, y)) > 240) {
+                            ++missingInk;
+                        }
+                    }
+                }
+            }
+        }
+        std::printf("TILED-PDF-PAN coldInk=%d missingInk=%d\n", coldInk, missingInk);
+        Check(coldImage.size() == pannedImage.size(), "the panned and cold views grab the same size");
+        Check(coldInk > 1000, "the cold view shows the PDF text");
+        Check(missingInk == 0, "a pan over cached tiles shows the PDF text a cold render shows");
+        std::filesystem::remove(tiledPath, ec);
     }
 
     std::filesystem::remove(pdfPath, ec);
