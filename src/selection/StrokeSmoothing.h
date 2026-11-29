@@ -29,6 +29,39 @@ struct InkPath {
     std::vector<float> pressures;
 };
 
+// One drawn piece of a constant-width stroke's centerline. `quadratic` is
+// false only for the final tail piece, which runs `start -> end` straight and
+// ignores `control`.
+struct StrokeCurveSegment {
+    Vec2 start {};
+    Vec2 control {};
+    Vec2 end {};
+    bool quadratic = false;
+};
+
+// Enumerates the pieces a constant-width stroke with more than two points
+// draws, starting at points.front(): for every interior point p_i, the
+// quadratic from the previous end through p_i to mid(p_i, p_{i+1}), then a
+// straight tail piece to the final point.  The page renderer and the PDF
+// exporter both paint exactly this list, so the committed screen curve and the
+// exported curve cannot drift apart.  Strokes with one or two points draw a
+// dot or a straight line and do not use the spline.
+template <typename Visitor>
+void ForEachStrokeCurveSegment(const std::vector<Vec2>& points, Visitor&& visit) {
+    if (points.size() < 3U) {
+        return;
+    }
+    Vec2 start = points.front();
+    for (std::size_t index = 1U; index + 1U < points.size(); ++index) {
+        const Vec2& control = points[index];
+        const Vec2& next = points[index + 1U];
+        const Vec2 end { (control.x + next.x) * 0.5f, (control.y + next.y) * 0.5f };
+        visit(StrokeCurveSegment { start, control, end, true });
+        start = end;
+    }
+    visit(StrokeCurveSegment { start, points.back(), points.back(), false });
+}
+
 // Incremental form of BuildStabilizedPath: feeding the raw samples in order
 // appends exactly the points (and pressures) the batch form returns.
 class IncrementalStrokeStabilizer {

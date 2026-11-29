@@ -447,20 +447,18 @@ void PaintStrokePreview(QPainter& painter, const Stroke& stroke, const PageRende
             QPointF(static_cast<qreal>(points[0].x * scale), static_cast<qreal>(points[0].y * scale)),
             QPointF(static_cast<qreal>(points[1].x * scale), static_cast<qreal>(points[1].y * scale)));
     } else {
+        const auto toPainter = [scale](Vec2 point) {
+            return QPointF(static_cast<qreal>(point.x * scale), static_cast<qreal>(point.y * scale));
+        };
         QPainterPath path;
-        path.moveTo(static_cast<qreal>(points.front().x * scale), static_cast<qreal>(points.front().y * scale));
-        for (std::size_t index = 1; index + 1 < points.size(); ++index) {
-            const QPointF control(
-                static_cast<qreal>(points[index].x * scale),
-                static_cast<qreal>(points[index].y * scale));
-            const QPointF midpoint(
-                static_cast<qreal>((points[index].x + points[index + 1].x) * 0.5f * scale),
-                static_cast<qreal>((points[index].y + points[index + 1].y) * 0.5f * scale));
-            path.quadTo(control, midpoint);
-        }
-        path.lineTo(
-            static_cast<qreal>(points.back().x * scale),
-            static_cast<qreal>(points.back().y * scale));
+        path.moveTo(toPainter(points.front()));
+        ForEachStrokeCurveSegment(points, [&path, &toPainter](const StrokeCurveSegment& segment) {
+            if (segment.quadratic) {
+                path.quadTo(toPainter(segment.control), toPainter(segment.end));
+            } else {
+                path.lineTo(toPainter(segment.end));
+            }
+        });
         painter.drawPath(path);
     }
     painter.restore();
