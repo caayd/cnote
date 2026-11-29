@@ -718,8 +718,11 @@ void QtMainWindow::CreateChrome() {
         }
         persistPendingTextStyle();
     });
+    // A reveal frame that moves the band emits exactly one
+    // ToolbarGeometryChanged; update the dependent chrome from that single
+    // notification (PERF-042).  RevealProgressChanged is not a geometry
+    // notification and must not run a second pass.
     connect(toolbar_, &ui::ToolbarWidget::ToolbarGeometryChanged, this, [this]() { UpdateChromeGeometry(); });
-    connect(toolbar_, &ui::ToolbarWidget::RevealProgressChanged, this, [this](qreal) { UpdateChromeGeometry(); });
     connect(toolbar_, &ui::ToolbarWidget::PaletteOverlayToggled, this, [this](bool) { UpdateChrome(); });
 
     sidebar_ = new ui::SidebarWidget(this);
@@ -2140,6 +2143,7 @@ void QtMainWindow::UpdateNativeFrameThickness() {
 }
 
 void QtMainWindow::UpdateChromeGeometry() {
+    ++chromeGeometryPasses_;
     const bool maximized = IsWindowMaximized();
     const int band = qRound(cnote::appui::qt::ToolbarHeight(maximized));
     const int reserved = qRound(cnote::appui::qt::ReservedToolbarHeight(

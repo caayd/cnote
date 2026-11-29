@@ -478,6 +478,140 @@ void TestPaletteWheelAnchor() {
     }
 }
 
+// PERF-041: the wheel overlay spans the whole host so an outside click can
+// close it, but its own content is only the ring.  Reconfiguring it with the
+// same rect/entries (reveal ticks, settings pushes, a repeated colour index)
+// must not reposition or repaint it, and local changes (selection, hover) must
+// repaint only the wheel's bounds.
+void TestPaletteWheelLocalDamage() {
+    QWidget host;
+    host.resize(1400, 900);
+    cnote::ui::ToolbarWidget* toolbar = new cnote::ui::ToolbarWidget(&host);
+    const cnote::settings::Settings settings = BuildSettings();
+    toolbar->SetSettings(settings);
+    host.show();
+    QApplication::processEvents();
+
+    const QPointF centre(700.0, 450.0);
+    toolbar->TogglePaletteWheel(centre);
+    Check(toolbar->PaletteWheelVisible(), "palette wheel opens for the damage test");
+    QWidget* wheel = host.findChild<QWidget*>(QStringLiteral("cnotePaletteWheel"));
+    Check(wheel != nullptr, "palette wheel overlay exists");
+    if (wheel == nullptr) {
+        return;
+    }
+
+    // Records every paint region the overlay receives.  The overlay spans the
+    // whole host, so a sibling repaint under it also repaints the strip it
+    // covers; that composition is not the wheel's own damage.
+    struct WheelWatcher final : QObject {
+        int geometryEvents = 0;
+        std::vector<QRect> regionRects {};
+        bool eventFilter(QObject*, QEvent* event) override {
+            if (event->type() == QEvent::Paint) {
+                for (const QRect& rect : static_cast<QPaintEvent*>(event)->region().rects()) {
+                    regionRects.push_back(rect);
+                }
+            } else if (event->type() == QEvent::Move || event->type() == QEvent::Resize) {
+                ++geometryEvents;
+            }
+            return false;
+        }
+        void Reset() {
+            geometryEvents = 0;
+            regionRects.clear();
+        }
+    } watcher;
+    wheel->installEventFilter(&watcher);
+    // Let the open animation and the seeded hover settle before counting.
+    WaitFor([]() { return false; }, 500);
+    watcher.Reset();
+
+    // Same wheel configuration: unrelated settings, a repeated colour index
+    // and a frame-thickness change all re-enter PositionOverlays/SetEntries.
+    // The overlay itself must not dirty its full rect or set geometry.
+    cnote::settings::Settings same = settings;
+    same.drawBrushSize = settings.drawBrushSize + 3.0f;
+    toolbar->SetSettings(same);
+    toolbar->SetColorIndex(settings.colorIndex);
+    toolbar->SetFrameThicknessX(2.0);
+    QApplication::processEvents();
+
+    const std::size_t entries = settings.palette.size() + toolbar->PaletteWheelDisplayedTools().size();
+    const qt::PaletteWheelLayout layout = qt::BuildPaletteWheelLayout(
+        QRectF(wheel->rect()), centre, entries, qt::ToolbarHeight(false));
+    // The wheel plus its widest hover lift, shadow and selection tab.
+    const qreal reach = layout.outerRadius + 130.0;
+    const QRectF wheelBounds(layout.center.x() - reach, layout.center.y() - reach, reach * 2.0, reach * 2.0);
+    const auto insideAny = [](const QRect& rect, const QRectF& first, const QRect& second) {
+        return first.contains(QRectF(rect)) || second.contains(rect);
+    };
+    const auto fullOverlayPaints = [&]() {
+        return std::count_if(watcher.regionRects.begin(), watcher.regionRects.end(),
+            [wheel](const QRect& rect) { return rect == wheel->rect(); });
+    };
+    const QRect toolbarBand = toolbar->geometry().translated(-wheel->geometry().topLeft());
+    Check(fullOverlayPaints() == 0, "unchanged wheel configuration never dirties the full overlay");
+    Check(std::all_of(watcher.regionRects.begin(), watcher.regionRects.end(),
+              [&](const QRect& rect) { return toolbarBand.contains(rect); }),
+        "unchanged wheel configuration repaints only the band it sits over");
+    Check(watcher.geometryEvents == 0, "unchanged wheel configuration sets no geometry");
+
+    // The toolbar reveal moves the band and calls PositionOverlays every tick
+    // while the wheel's own rect stays put (PERF-041/042).
+    watcher.Reset();
+    toolbar->SetAutoHideEnabled(true);
+    toolbar->SetRevealed(true);
+    Check(WaitFor([&]() { return toolbar->RevealProgress() >= 0.999; }, 2000),
+        "reveal completes with the wheel open");
+    QApplication::processEvents();
+    Check(toolbar->PaletteWheelVisible(), "the reveal leaves the wheel open");
+    Check(fullOverlayPaints() == 0, "reveal ticks never dirty the full wheel overlay");
+    Check(std::all_of(watcher.regionRects.begin(), watcher.regionRects.end(),
+              [&](const QRect& rect) { return toolbarBand.contains(rect); }),
+        "reveal ticks repaint only the band sliding under the wheel");
+    Check(watcher.geometryEvents == 0, "reveal ticks do not reposition the wheel");
+
+    const auto bounded = [&](const char* what) {
+        const bool wheelDamage = std::any_of(watcher.regionRects.begin(), watcher.regionRects.end(),
+            [&](const QRect& rect) { return wheelBounds.contains(QRectF(rect)); });
+        Check(wheelDamage, std::string(what) + " repaints the wheel");
+        Check(fullOverlayPaints() == 0, std::string(what) + " never dirties the full overlay");
+        bool attributed = !watcher.regionRects.empty();
+        for (const QRect& rect : watcher.regionRects) {
+            if (!insideAny(rect, wheelBounds, toolbarBand)) {
+                attributed = false;
+            }
+        }
+        Check(attributed, std::string(what) + " stays inside the wheel bounds");
+    };
+
+    // A colour selection is a wheel-local change (PERF-041).
+    watcher.Reset();
+    const std::size_t other = (settings.colorIndex + 1U) % settings.palette.size();
+    toolbar->SetColorIndex(other);
+    QApplication::processEvents();
+    bounded("a colour selection");
+
+    // Hover is the pre-existing local path; it must stay bounded too.
+    watcher.Reset();
+    SendMouse(*wheel, QEvent::MouseMove, SlicePoint(layout, 1U, entries), Qt::NoButton, Qt::NoButton);
+    QApplication::processEvents();
+    bounded("hover");
+
+    // A real host resize does move and repaint the overlay.
+    watcher.Reset();
+    host.resize(1100, 900);
+    QApplication::processEvents();
+    Check(watcher.geometryEvents > 0, "a host resize repositions the wheel");
+    Check(wheel->geometry() == QRect(0, 0, host.width(), host.height()),
+        "the wheel follows the new host client rect");
+    Check(fullOverlayPaints() > 0, "a host resize repaints the whole overlay");
+
+    toolbar->HidePaletteWheel();
+    wheel->removeEventFilter(&watcher);
+}
+
 void TestPopupPlacementAndClamping() {
     QWidget host;
     host.resize(1000, 700);
@@ -1888,6 +2022,7 @@ int main(int argc, char** argv) {
     TestUnchangedToolbarStateDoesNotRepaint();
     TestPaletteWheelIntents();
     TestPaletteWheelAnchor();
+    TestPaletteWheelLocalDamage();
     TestPopupPlacementAndClamping();
     TestOverlayExclusivity();
     TestQuickSizeHideClearsDrag();
