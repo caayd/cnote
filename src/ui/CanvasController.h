@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 
 #include <QString>
@@ -150,6 +151,11 @@ public:
     // --- selection, gestures and erase (ui::InteractionHost effects) --------
     [[nodiscard]] virtual bool HasSelection() const = 0;
     [[nodiscard]] virtual const PageSelection& SelectionFor(std::size_t pageIndex) const = 0;
+    // Committed selections by page.  The overlay and handle hit test iterate
+    // these small sets instead of every page: a selection's chrome reaches
+    // outside its page (an auto-height text box overhangs the page bottom), so
+    // the page rect alone cannot decide what is visible.
+    [[nodiscard]] virtual const std::map<std::size_t, PageSelection>& Selections() const = 0;
     virtual void ClearSelection() = 0;
     virtual void AddObjectToSelection(const ObjectRef& object) = 0;
     virtual void SelectObjects(std::size_t pageIndex, PageSelection selection) = 0;

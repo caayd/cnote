@@ -1339,6 +1339,10 @@ const ui::PageSelection& QtDocumentController::SelectionFor(std::size_t pageInde
     return entry != selection_.end() ? entry->second : kEmpty;
 }
 
+const std::map<std::size_t, ui::PageSelection>& QtDocumentController::Selections() const {
+    return selection_;
+}
+
 void QtDocumentController::ClearSelection() {
     selection_.clear();
     emit SelectionChanged();
