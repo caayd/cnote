@@ -310,8 +310,7 @@ int main(int argc, char** argv) {
 
     // --- PERF-021: cached probes, resolved endpoints, narrowed live damage -
     {
-        const std::filesystem::path densePath =
-            std::filesystem::temp_directory_path() / "cnote-pdf-text-dense.pdf";
+        const std::filesystem::path densePath = scratch / "dense.pdf";
         {
             const std::vector<std::uint8_t> bytes = BuildDenseTextPdf(60, 120);
             FILE* file = std::fopen(densePath.string().c_str(), "wb");

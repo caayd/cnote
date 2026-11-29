@@ -43,6 +43,7 @@
 #include <QWidget>
 
 #include "Document.h"
+#include "TestScratch.h"
 #include "qt/QtDocumentController.h"
 #include "qt/QtMainWindow.h"
 #include "settings/SettingsStoreQt.h"
@@ -272,8 +273,7 @@ int main(int argc, char** argv) {
     // Scratch settings: the QtMainWindow phase below must never read or write
     // the user's real settings file.
     std::error_code fsError;
-    const std::filesystem::path settingsDir =
-        std::filesystem::temp_directory_path(fsError) / "cnote-canvas-damage-settings";
+    const std::filesystem::path settingsDir = cnote::test::UniqueScratchPath("cnote-canvas-damage-settings");
     std::filesystem::remove_all(settingsDir, fsError);
     std::filesystem::create_directories(settingsDir, fsError);
     cnote::settings::SettingsStoreQt::OverrideSettingsPath(settingsDir / "settings.ini");
