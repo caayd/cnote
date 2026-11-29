@@ -11,11 +11,14 @@
 #
 # What each job does:
 #   1. installs Qt 6.11.2 with aqtinstall (the action verifies Qt's own
-#      checksums) and downloads + SHA-256-verifies the pinned PDFium 148.0.7749.0
-#      archive;
-#   2. configures with cmake/Pdfium.cmake's CNOTE_PDFIUM_ROOT contract;
-#   3. builds the cnote product target (the legacy Win32 frontend and its
-#      cnote_core/microtex-GDI targets were removed at cutover);
+#      checksums), downloads the pinned PDFium 148.0.7749.0 archive and
+#      SHA-256-verifies it on every run (the download itself is cached under
+#      its pinned tag and digest);
+#   2. configures with cmake/Pdfium.cmake's CNOTE_PDFIUM_ROOT contract and
+#      ccache as the C++ compiler launcher;
+#   3. builds the cnote product target and the test executables (the legacy
+#      Win32 frontend and its cnote_core/microtex-GDI targets were removed at
+#      cutover);
 #   4. runs the tests that need no display, then every remaining test, four at
 #      a time (CTest resource locks keep desktop-owning tests apart).  Each
 #      Qt test selects its own platform through its CTest ENVIRONMENT
@@ -35,6 +38,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A pull request's merge ref (refs/pull/N/merge) stays the same while its head
+# moves, so every new push replaces that PR's older, now superseded run.
+# Pushes to main (and manual runs) never cancel: cancel-in-progress is false
+# outside pull_request events, so every main commit is built to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   QT_VERSION: 6.11.2
   PDFIUM_TAG: chromium/7749
@@ -51,6 +62,11 @@ jobs:
     runs-on: windows-2022
     env:
       PDFIUM_ASSET: pdfium-win-x64.tgz
+      # Object hashes must not depend on the runner's absolute checkout path,
+      # and an updated compiler must invalidate the cache even when the kit
+      # keeps the old mtime (the Windows runner installs a fresh Qt toolchain).
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v4
 
@@ -70,28 +86,8 @@ jobs:
           # master but unreleased: pin that commit until a release ships it.
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@5a49f2b391ae8ee1d3c0dd87f8b33c1d49a4deb7
 
-      - name: Fetch and verify PDFium
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Git Bash tools mangle backslash paths like $RUNNER_TEMP (D:\a\_temp):
-          # sha256sum escapes them and GNU tar reads "D:" as a remote host.  Work
-          # on the POSIX spelling and hand CMake the mixed (D:/...) spelling.
-          temp=$(cygpath -u "$RUNNER_TEMP")
-          curl -fsSL -o "$temp/pdfium.tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/${PDFIUM_ASSET}"
-          expected=$(awk -v asset="$PDFIUM_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
-          actual=$(sha256sum "$temp/pdfium.tgz" | awk '{ print $1 }')
-          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
-            echo "PDFium digest mismatch for $PDFIUM_ASSET (expected '$expected', got '$actual')" >&2
-            exit 1
-          fi
-          mkdir -p "$temp/pdfium"
-          tar -xzf "$temp/pdfium.tgz" -C "$temp/pdfium"
-          test -f "$temp/pdfium/PDFiumConfig.cmake"
-          echo "CNOTE_PDFIUM_ROOT=$(cygpath -m "$temp/pdfium")" >> "$GITHUB_ENV"
-
       - name: Resolve MinGW compiler from the Qt kit
+        id: mingw
         shell: bash
         run: |
           set -euo pipefail
@@ -103,6 +99,65 @@ jobs:
             exit 1
           fi
           echo "CNOTE_CXX_COMPILER=$compiler" >> "$GITHUB_ENV"
+          echo "version=$("$compiler" -dumpfullversion)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiler output
+        uses: hendrikmuhs/ccache-action@v1.2.26
+        with:
+          # Toolchain and build configuration, so a compiler or configuration
+          # change starts from a fresh cache instead of reusing incompatible
+          # objects. Ccache evicts least-recently-used objects above the cap.
+          key: ${{ github.job }}-qt${{ env.QT_VERSION }}-release-static-mingw${{ steps.mingw.outputs.version }}
+          max-size: 500M
+
+      - name: Resolve pinned PDFium digest
+        id: pdfium-digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=$(awk -v asset="$PDFIUM_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
+          if [ -z "$digest" ]; then
+            echo "No pinned digest for $PDFIUM_ASSET in .github/dependency-digests.txt" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the PDFium SDK archive
+        id: pdfium-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pdfium.tgz
+          # Pinned tag and digest, so another SDK release can never feed this
+          # job an archive it did not pin.
+          key: pdfium-${{ env.PDFIUM_TAG }}-${{ env.PDFIUM_ASSET }}-${{ steps.pdfium-digest.outputs.digest }}
+
+      - name: Fetch, verify and extract PDFium
+        shell: bash
+        env:
+          PDFIUM_CACHE_HIT: ${{ steps.pdfium-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          # Git Bash tools mangle backslash paths like $RUNNER_TEMP (D:\a\_temp):
+          # sha256sum escapes them and GNU tar reads "D:" as a remote host.  Work
+          # on the POSIX spelling and hand CMake the mixed (D:/...) spelling.
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          if [ "${PDFIUM_CACHE_HIT:-false}" != "true" ]; then
+            curl -fsSL -o "$temp/pdfium.tgz" \
+              "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/${PDFIUM_ASSET}"
+          fi
+          # The digest is checked on cache hits too: only a file matching the
+          # pinned digest is ever extracted.
+          expected=$(awk -v asset="$PDFIUM_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
+          actual=$(sha256sum "$temp/pdfium.tgz" | awk '{ print $1 }')
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "PDFium digest mismatch for $PDFIUM_ASSET (expected '$expected', got '$actual')" >&2
+            exit 1
+          fi
+          rm -rf "$temp/pdfium"
+          mkdir -p "$temp/pdfium"
+          tar -xzf "$temp/pdfium.tgz" -C "$temp/pdfium"
+          test -f "$temp/pdfium/PDFiumConfig.cmake"
+          echo "CNOTE_PDFIUM_ROOT=$(cygpath -m "$temp/pdfium")" >> "$GITHUB_ENV"
 
       - name: Configure
         shell: bash
@@ -110,6 +165,7 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="$CNOTE_CXX_COMPILER" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
 
@@ -130,6 +186,10 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PDFIUM_ASSET: pdfium-linux-x64.tgz
+      # See the Windows job: stable object hashes across checkout paths, and a
+      # compiler update invalidates the cache.
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
     steps:
       - uses: actions/checkout@v4
 
@@ -157,17 +217,55 @@ jobs:
             libgl-dev libopengl-dev libegl-dev libxkbcommon-dev \
             libglib2.0-0 libfontconfig1 libfreetype6 libgl1 libegl1 libxkbcommon0
 
-      - name: Fetch and verify PDFium
+      - name: Resolve the compiler version
+        id: gcc
+        run: echo "version=$(g++ -dumpfullversion)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiler output
+        uses: hendrikmuhs/ccache-action@v1.2.26
+        with:
+          # Toolchain and build configuration, so a compiler or configuration
+          # change starts from a fresh cache instead of reusing incompatible
+          # objects. Ccache evicts least-recently-used objects above the cap.
+          key: ${{ github.job }}-qt${{ env.QT_VERSION }}-release-static-gcc${{ steps.gcc.outputs.version }}
+          max-size: 500M
+
+      - name: Resolve pinned PDFium digest
+        id: pdfium-digest
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/pdfium.tgz" \
-            "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/${PDFIUM_ASSET}"
+          digest=$(awk -v asset="$PDFIUM_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
+          if [ -z "$digest" ]; then
+            echo "No pinned digest for $PDFIUM_ASSET in .github/dependency-digests.txt" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the PDFium SDK archive
+        id: pdfium-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pdfium.tgz
+          key: pdfium-${{ env.PDFIUM_TAG }}-${{ env.PDFIUM_ASSET }}-${{ steps.pdfium-digest.outputs.digest }}
+
+      - name: Fetch, verify and extract PDFium
+        env:
+          PDFIUM_CACHE_HIT: ${{ steps.pdfium-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "${PDFIUM_CACHE_HIT:-false}" != "true" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/pdfium.tgz" \
+              "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/${PDFIUM_ASSET}"
+          fi
+          # The digest is checked on cache hits too: only a file matching the
+          # pinned digest is ever extracted.
           expected=$(awk -v asset="$PDFIUM_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
           actual=$(sha256sum "$RUNNER_TEMP/pdfium.tgz" | awk '{ print $1 }')
           if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
             echo "PDFium digest mismatch for $PDFIUM_ASSET (expected '$expected', got '$actual')" >&2
             exit 1
           fi
+          rm -rf "$RUNNER_TEMP/pdfium"
           mkdir -p "$RUNNER_TEMP/pdfium"
           tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
           test -f "$RUNNER_TEMP/pdfium/PDFiumConfig.cmake"
@@ -177,6 +275,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
 
