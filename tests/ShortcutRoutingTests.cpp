@@ -1144,7 +1144,7 @@ void SidebarPageKeysActOnTheSelection() {
 }
 
 // A quick-size drag applies every pointer sample live; only the release writes
-// the settings file, exactly once (PERF-008).
+// the settings file, exactly once.
 void QuickSizeDragWritesOnRelease() {
     Harness harness;
     const std::filesystem::path path = cnote::settings::SettingsStoreQt::ResolveSettingsPath();
@@ -1177,7 +1177,7 @@ void QuickSizeDragWritesOnRelease() {
 }
 
 // Closing the window while a settings slider is still held writes the live
-// value before the window goes away (PERF-008).
+// value before the window goes away.
 void WindowCloseFlushesHeldSettingsDrag() {
     Harness harness;
     harness.window->SetCloseDecisionProvider([] { return cnote::qt::CloseDecision::Discard; });
@@ -1222,7 +1222,7 @@ void WindowCloseFlushesHeldSettingsDrag() {
 // A transient auto-save bucket must not re-derive the manager's maximum dirty
 // age mid-drag: an already-overdue session would auto-save (and report) for a
 // value the user is only passing through.  Only the committed release may
-// re-arm the deadline (PERF-008, #61).
+// re-arm the deadline (#61).
 void AutoSaveDragDoesNotReArmTheManager() {
     Harness harness;
     // Open the dialog through the title menu, as the user does, and start from

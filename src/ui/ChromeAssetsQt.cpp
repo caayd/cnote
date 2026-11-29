@@ -513,7 +513,7 @@ std::optional<SvgIcon> LoadSvgIcon(const QString& path) {
 struct IconCacheKey {
     // The requested file name, not the resolved path: resolving the resource
     // path probes the resource bundle and several filesystem roots, which a
-    // cached lookup must not repeat (PERF-046).
+    // cached lookup must not repeat.
     QString fileName;
     int width = 0;
     int height = 0;

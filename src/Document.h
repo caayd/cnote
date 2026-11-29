@@ -187,7 +187,7 @@ enum class DocumentKind : std::uint8_t {
     const RasterImage& raster, float pageWidth, float pageHeight, float renderScale, std::uint32_t argb);
 // Test/diagnostic counter: full solid rasters built by CreateSolidRaster since
 // the last Reset.  Page-default application uses it to prove a no-op apply
-// allocates no raster (PERF-055).
+// allocates no raster.
 [[nodiscard]] std::uint64_t SolidRasterBuildCount() noexcept;
 void ResetSolidRasterBuildCount() noexcept;
 [[nodiscard]] bool Vec2Equal(const Vec2& a, const Vec2& b);

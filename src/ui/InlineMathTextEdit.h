@@ -52,7 +52,7 @@ public:
     [[nodiscard]] bool CanUndoEdit() const { return !undo_.empty(); }
     [[nodiscard]] bool CanRedoEdit() const { return !redo_.empty(); }
 
-    // Diagnostics for the audit: whole-document work only.  Caret moves and
+    // Diagnostics: whole-document work only.  Caret moves and
     // keystrokes must leave these unchanged; loads, scale changes, undo/redo
     // and the defensive resync are allowed to bump them.
     [[nodiscard]] std::uint64_t FullDocumentReadCount() const { return fullDocumentReads_; }

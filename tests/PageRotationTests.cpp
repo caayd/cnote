@@ -1,4 +1,4 @@
-// Page-rotation regression test (PERF-061).
+// Page-rotation regression test.
 //
 // The quarter-turn used to copy one pixel at a time with a branch per pixel,
 // which read the source in cache-hostile columns.  It now walks destination
@@ -29,7 +29,7 @@ void Check(bool condition, const std::string& message) {
     }
 }
 
-// The pre-PERF-061 implementation, kept in the test as the independent oracle.
+// The previous per-pixel implementation, kept in the test as the independent oracle.
 cnote::RasterImage ReferenceRotate(const cnote::RasterImage& raster, int quarterTurns) {
     const int turns = ((quarterTurns % 4) + 4) % 4;
     if (turns == 0 || raster.pixels.empty() || raster.width <= 0 || raster.height <= 0
@@ -215,8 +215,8 @@ int main() {
             "four quarter turns restore the stored raster bytes");
     }
 
-    // The large fixture: a 4x A4 background, the size the audit asked to
-    // measure.  Byte parity is asserted once per turn; the printed times are
+    // The large fixture: a 4x A4 background, a realistic large stored
+    // page.  Byte parity is asserted once per turn; the printed times are
     // the measurement record (reference = old per-pixel copy).
     {
         constexpr int kWidth = 2380;

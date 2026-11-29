@@ -177,7 +177,7 @@ CanvasWidget::CanvasWidget(CanvasController& controller, QWidget* parent)
 
     // Bind the transient caches to the controller's current document now; a
     // later AttachSession replaces it and NotifyDocumentChanged releases the
-    // old session's pending/gesture rasters (PERF-036).
+    // old session's pending/gesture rasters.
     sessionDocument_ = &controller_.DocumentRef();
 
     zoomSettleTimer_ = new QTimer(this);
@@ -221,7 +221,7 @@ void CanvasWidget::SetZoom(float zoom, std::optional<QPointF> anchor) {
     const float clamped = std::clamp(zoom, kMinZoom, kMaxZoom);
     if (std::abs(clamped - zoom_) < 0.001f) {
         // The requested scale is the displayed scale: no zoom session, pan
-        // adjustment, repaint or chrome notification is owed (PERF-014).
+        // adjustment, repaint or chrome notification is owed.
         return;
     }
 
@@ -328,7 +328,7 @@ void CanvasWidget::PanBy(const QPointF& delta) {
     ClampViewportPan();
     if (panX_ == beforeX && panY_ == beforeY) {
         // A zero frame or a pan the document edge clamps pins the viewport
-        // where it was: nothing to paint and no chrome to refresh (PERF-014).
+        // where it was: nothing to paint and no chrome to refresh.
         return;
     }
     NotifyViewportChanged();
@@ -389,7 +389,7 @@ void CanvasWidget::ClampViewportPan() {
     const float canvasHeight = std::max(1.0f, static_cast<float>(canvasRect.height()));
 
     // The widest page and the document height are part of the cached page
-    // layout, so a scroll frame no longer walks every page (PERF-003).
+    // layout, so a scroll frame no longer walks every page.
     const PageLayout& layout = EnsurePageLayout();
     const float scaledDocumentWidth = layout.widestPage * layout.scale;
     const float scaledDocumentHeight = (layout.totalPageHeight * layout.scale)
@@ -1174,7 +1174,7 @@ bool CanvasWidget::SyncStrokeLayer(const Stroke& stroke, const InkPath& path, co
         const double height = bottomPx - topPx;
         const render::RasterBudget budget;
         // A stroke larger than one raster (very high zoom/DPR) must not ask
-        // QImage for an unbounded surface (PERF-007); the caller then paints
+        // QImage for an unbounded surface; the caller then paints
         // the whole preview instead.
         if (!(width > 0.0) || !(height > 0.0)
             || width > budget.maxDimension || height > budget.maxDimension
@@ -1192,7 +1192,7 @@ bool CanvasWidget::SyncStrokeLayer(const Stroke& stroke, const InkPath& path, co
         }
         image.fill(Qt::transparent);
         if (!layer.image.isNull()) {
-            // PERF-025 evidence: every reallocation copies the accumulated
+            // Evidence: every reallocation copies the accumulated
             // surface.  The 96 px slack amortizes this over ~96 px of travel.
             ++strokeLayerGrowths_;
             strokeLayerCopyBytes_ += static_cast<std::uint64_t>(layer.image.sizeInBytes());
@@ -1274,7 +1274,7 @@ bool CanvasWidget::SyncStrokeLayer(const Stroke& stroke, const InkPath& path, co
                 // QDashStroker walks, but draw each completed dash once even
                 // when it spans several append batches.  Splitting a dash at a
                 // batch boundary (a fresh subpath) would cap both halves and
-                // darken the seam's antialiased edges (PERF-024).
+                // darken the seam's antialiased edges.
                 const QList<QPolygonF> flattened = path.toSubpathPolygons();
                 const float dashLength = std::max(0.5f, layer.dashLength);
                 const float dashGap = std::max(0.5f, layer.dashGap);
@@ -1764,7 +1764,7 @@ void CanvasWidget::NotifyDocumentChanged() {
         // A different session (AttachSession swaps the document under the same
         // controller): pending-erase refs, fade tiles and gesture rasters all
         // describe the old document, so abandon them instead of carrying the
-        // buffers into the new one (PERF-036).
+        // buffers into the new one.
         sessionDocument_ = document;
         router_->CancelInteraction();
         ReleasePendingErase();
@@ -1956,11 +1956,11 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     const QRectF clip = QRectF(event->rect());
     // Sparse transient damage: test pages against the actual paint region, not
     // its bounding rect, so a mark on page 1 and another on page 5 do not
-    // compose the pages between them (PERF-017).
+    // compose the pages between them.
     const QRegion paintRegion = event->region();
     // Only pages in the widget can be painted, so the cached layout's binary
     // search supplies the index range instead of materializing every page view
-    // (PERF-003).
+    //.
     const PageLayout& layout = EnsurePageLayout();
     const QRectF widgetRect = QRectF(rect());
     const PageIndexRange visibleRange = PageRangeForVertical(widgetRect.top(), widgetRect.bottom());
@@ -2399,7 +2399,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
 
         // A snapped stroke's freehand original, faded under the shape.  The
         // fixed geometry is rasterized once per view scale/DPR; fade ticks
-        // only blit it at the current opacity (PERF-024).
+        // only blit it at the current opacity.
         if (snapGhost_.has_value() && snapGhost_->pageIndex == view.pageIndex) {
             painter.save();
             painter.translate(view.rect.topLeft());
@@ -3547,7 +3547,7 @@ void CanvasWidget::RepaintSnapGhost() {
     }
     SnapGhost& ghost = *snapGhost_;
     if (!ghost.boundsValid) {
-        // One scan per ghost, not one per 16 ms fade tick (PERF-024).
+        // One scan per ghost, not one per 16 ms fade tick.
         float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
         if (!StrokeBounds(ghost.stroke, &minX, &minY, &maxX, &maxY)) {
             return;
@@ -3591,7 +3591,7 @@ bool CanvasWidget::EnsureSnapGhostRaster(const CanvasPageView& view) {
     const std::optional<render::StrokePreviewRaster> raster =
         render::RenderStrokePreviewRaster(ghost.stroke, params);
     if (!raster.has_value()) {
-        // Over the raster budget (PERF-007) or allocation failure: remember it
+        // Over the raster budget or allocation failure: remember it
         // for this key so the fade does not retry every frame.
         ghost.raster = {};
         ghost.rasterFailed = true;
@@ -4108,7 +4108,7 @@ std::optional<TransformRequest> CanvasWidget::HitTestSelectionHandle(const QPoin
     // overhang the page itself.  Selections are few, so walk the controller's
     // selected pages and reject each by its cached bounds (clipped to the
     // widget) instead of by the page rect or by laying out every page
-    // (PERF-003).
+    //.
     const auto& selections = controller_.Selections();
     if (selections.empty()) {
         return std::nullopt;
@@ -5555,7 +5555,7 @@ void CanvasWidget::UpdatePendingErase(const std::vector<ObjectRef>& added,
     // Additions first: each marked object's own bounds (and any patch tile it
     // overlaps) are the only pixels that change, so a sample costs work
     // proportional to the objects it newly hit, not the drag's accumulated
-    // union (PERF-015/PERF-016).
+    // union.
     for (const ObjectRef& object : added) {
         if (object.pageIndex >= document.PageCount()) {
             continue;
@@ -5629,7 +5629,7 @@ void CanvasWidget::UpdatePendingErase(const std::vector<ObjectRef>& added,
 void CanvasWidget::CommitErase(const std::vector<ObjectRef>& pending) {
     // The marked objects vanish with the commit, so repaint exactly their
     // bounds; the fade patch describes the previous page content and must not
-    // outlive the gesture (PERF-036).
+    // outlive the gesture.
     QRegion dirty;
     const Document& document = controller_.DocumentRef();
     for (const ObjectRef& object : pending) {
@@ -5995,7 +5995,7 @@ std::optional<QRectF> CanvasWidget::PendingEraseObjectBounds(
     }
     // Shared with the eraser's hit rejection: keyed on the page epoch plus the
     // session's transient generation, so a drag sample measures nothing
-    // (PERF-006's cache, reused here instead of re-measuring per sample).
+    // (the erase bounds cache, reused here instead of re-measuring per sample).
     const PageObjectBounds& bounds =
         objectBoundsCache_.ForPage(document, pageIndex, controller_.TransientGeneration());
     const std::vector<ObjectBounds>* list = nullptr;
@@ -6374,7 +6374,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
     // controller's selected pages and reject each by its cached bounds against
     // the widget instead of by the page rect: an auto-height text box can
     // overhang its page, and the chrome must still paint while the page itself
-    // is off-screen (PERF-003).
+    // is off-screen.
     const auto& selections = controller_.Selections();
     const PageLayout& layout = EnsurePageLayout();
     for (const auto& entry : selections) {

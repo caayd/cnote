@@ -254,7 +254,7 @@ void TestLayoutIsToScale() {
 
 }  // namespace
 
-// PERF-045: the shell warms the bundled text fonts after its first frame.  The
+// The shell warms the bundled text fonts after its first frame.  The
 // warmup must cover FontForStyle's first Shantell Sans request (otherwise it
 // only moves work around) and must register at most once per process.
 void TestBundledFontWarmup() {

@@ -43,7 +43,7 @@ public:
 
     // Heap growths by the reusable per-frame buffers (the sample history and
     // the outline's centerline scratch) over this object's life.  A steady
-    // frame after the first windowful must not grow them (PERF-026 evidence).
+    // frame after the first windowful must not grow them.
     [[nodiscard]] std::uint64_t FrameBufferGrowths() const { return frameBufferGrowths_; }
 
 private:

@@ -738,9 +738,8 @@ std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& par
     // committed mutation of a page bumps Document::PageEpoch (PageRenderParams::
     // contentRevision) and every in-place gesture mutation bumps the page-scoped
     // transient generation, so rehashing object headers, text and LaTeX on every
-    // warm paint answers nothing the keys do not already answer.  The audit that
-    // removed the per-object hash (PERF-031) found no mutation path that changes
-    // rendered content without bumping one of those two keys; see
+    // warm paint answers nothing the keys do not already answer.  No mutation path
+    // changes rendered content without bumping one of those two keys; see
     // PageSurfaceKeyTests for the per-kind coverage.  What remains below is
     // O(1) in the page's objects (plus the exclusion/pending lists) and covers
     // everything else that changes the raster: render settings, the LaTeX engine

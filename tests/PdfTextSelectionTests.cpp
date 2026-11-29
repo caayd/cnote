@@ -308,7 +308,7 @@ int main(int argc, char** argv) {
         controller.ClearSelection();
     }
 
-    // --- PERF-021: cached probes, resolved endpoints, narrowed live damage -
+    // --- Cached probes, resolved endpoints, narrowed live damage -
     {
         const std::filesystem::path densePath = scratch / "dense.pdf";
         {

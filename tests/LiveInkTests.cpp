@@ -1,4 +1,4 @@
-// Live ink (PERF-024/PERF-025) regression test.
+// Live ink regression test.
 //
 // * A dotted stroke must use the incremental live-ink layer: the per-sample
 //   paint submits a bounded number of centerline points instead of replaying
@@ -10,7 +10,7 @@
 //   vector geometry, while the opacity compositing still matches the old
 //   per-frame vector draw within 8-bit rounding.
 // * The live layer's growth still copies its surface (the 96 px slack is a
-//   deliberate amortization, PERF-025); the test reports the measured copied
+//   deliberate amortization); the test reports the measured copied
 //   bytes and guards against losing the amortization.
 
 #include <algorithm>
@@ -359,12 +359,12 @@ int main(int argc, char** argv) {
         static_cast<unsigned long long>(copyBytes),
         static_cast<unsigned long long>(blitBytes));
     Check(paintedEverySample, "the dotted live stroke paints at every sample");
-    // PERF-024: a sample's paint must not grow with stroke length.  The
+    // A sample's paint must not grow with stroke length.  The
     // incremental batch feeds a sample or two plus the two-segment tail; the
     // pre-fix dotted fallback submitted the whole (growing) smoothed path.
     Check(maxPaintPoints <= 24, "dotted per-sample paint stays bounded");
     Check(maxLatePaintPoints <= firstMax + 8, "dotted per-sample paint does not grow with length");
-    // PERF-025: the deliberate 96 px growth slack keeps reallocations rare.
+    // The deliberate 96 px growth slack keeps reallocations rare.
     // Without it nearly every sample that tips the bounding box copies again.
     // The copies must stay a small fraction of the surfaces the same paints
     // already blit; otherwise geometric growth would be worth the complexity.

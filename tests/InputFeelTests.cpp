@@ -918,7 +918,7 @@ void SelectionHandlesShowSystemCursors(ui::CanvasWidget& canvas, const cnote::qt
 // pinned by the document edge, a repeated zoom command) must not request a
 // canvas paint or notify the chrome: the notification now costs only the
 // viewport chrome, but the paint itself is still a full canvas repaint
-// (PERF-014).
+//.
 void ViewportNoOpsAreSilent(ui::CanvasWidget& canvas) {
     std::printf("-- no-op pan/zoom paints and notifies nothing\n");
 

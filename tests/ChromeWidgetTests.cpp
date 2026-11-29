@@ -305,7 +305,7 @@ cnote::ui::ToolbarControl ReferenceControlAt(const qt::ToolbarLayout& layout,
     return cnote::ui::ToolbarControl::None;
 }
 
-// PERF-040: the layout is built on demand and reused by hover and hit tests;
+// The layout is built on demand and reused by hover and hit tests;
 // every real input change rebuilds it exactly once.
 void TestToolbarLayoutCacheCounters() {
     cnote::ui::ToolbarWidget toolbar;
@@ -366,7 +366,7 @@ void TestToolbarLayoutCacheCounters() {
     Check(cnote::ui::ToolbarLayoutBuildCount() == 7, "hit filters and caption visibility keep the cached layout");
 }
 
-// PERF-040: the cached hit result must equal one derived from freshly built
+// The cached hit result must equal one derived from freshly built
 // rects at every point, including the exclusive right/bottom edges.
 void TestToolbarHitTestParity() {
     cnote::ui::ToolbarWidget toolbar;
@@ -475,7 +475,7 @@ void TestToolbarHitTestParity() {
     verify("smaller palette", 1, false, false, false);
 }
 
-// PERF-040: a hover change repaints only the controls whose fill changed, not
+// A hover change repaints only the controls whose fill changed, not
 // the whole band.  Checks the actual QPaintEvent region.
 void TestToolbarHoverRepaintsOnlyChangedControls() {
     QWidget host;
@@ -520,7 +520,7 @@ void TestToolbarHoverRepaintsOnlyChangedControls() {
     toolbar->removeEventFilter(&watcher);
 }
 
-// PERF-046: a cached icon returns without resolving the resource path.
+// A cached icon returns without resolving the resource path.
 void TestIconCacheSkipsPathResolution() {
     const QString name = QStringLiteral("draw.svg");
     const QSize size(27, 27);
@@ -599,7 +599,7 @@ void TestToolbarIntentsAndHover() {
     Check(committedZoom == QStringLiteral("150"), "zoom edit reports the typed value");
 }
 
-// PERF-038: a broad chrome refresh re-applies the same text format and palette
+// A broad chrome refresh re-applies the same text format and palette
 // index on every command; those setters used to repaint the whole band for
 // state that did not change.
 void TestUnchangedToolbarStateDoesNotRepaint() {
@@ -780,7 +780,7 @@ void TestPaletteWheelAnchor() {
     }
 }
 
-// PERF-041: the wheel overlay spans the whole host so an outside click can
+// The wheel overlay spans the whole host so an outside click can
 // close it, but its own content is only the ring.  Reconfiguring it with the
 // same rect/entries (reveal ticks, settings pushes, a repeated colour index)
 // must not reposition or repaint it, and local changes (selection, hover) must
@@ -860,7 +860,7 @@ void TestPaletteWheelLocalDamage() {
     Check(watcher.geometryEvents == 0, "unchanged wheel configuration sets no geometry");
 
     // The toolbar reveal moves the band and calls PositionOverlays every tick
-    // while the wheel's own rect stays put (PERF-041/042).
+    // while the wheel's own rect stays put.
     watcher.Reset();
     toolbar->SetAutoHideEnabled(true);
     toolbar->SetRevealed(true);
@@ -888,7 +888,7 @@ void TestPaletteWheelLocalDamage() {
         Check(attributed, std::string(what) + " stays inside the wheel bounds");
     };
 
-    // A colour selection is a wheel-local change (PERF-041).
+    // A colour selection is a wheel-local change.
     watcher.Reset();
     const std::size_t other = (settings.colorIndex + 1U) % settings.palette.size();
     toolbar->SetColorIndex(other);

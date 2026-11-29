@@ -125,7 +125,7 @@ private:
 // uncached computation; every consumer goes through CachedStrokeRenderPath.
 [[nodiscard]] InkPath BuildStrokeRenderPath(const Stroke& stroke, float fallbackSmoothing);
 
-// Bounded, content-addressed cache of rendered stroke centerlines (PERF-023).
+// Bounded, content-addressed cache of rendered stroke centerlines.
 //
 // BuildStrokeRenderPath is a pure function of the stroke content and the
 // fallback smoothing: raw points and pressures, StrokeHasPressure's dotted/

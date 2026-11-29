@@ -1,7 +1,7 @@
 // Deterministic offscreen regression test for the page-surface content key
-// (PERF-031) and the region-render cull bounds (PERF-072).
+// and the region-render cull bounds.
 //
-// PERF-031: EnsurePageSurface used to rehash every object header, text span and
+// EnsurePageSurface used to rehash every object header, text span and
 // LaTeX source before answering a warm hit.  The surface key is now the inputs
 // that actually change a raster - page epoch, page-scoped transient generation,
 // render settings, LaTeX engine lifetime, exclusion/pending-erase lists, the
@@ -10,7 +10,7 @@
 // real QtDocumentController and asserts the key changes (or, for a cancelled
 // gesture and a page reorder, stays the same because the painted content did).
 //
-// PERF-072: a region/tile render culled each stroke by walking its raw points.
+// A region/tile render culled each stroke by walking its raw points.
 // Cached PageObjectBounds now feed the cull path, so many tiles scan the page's
 // points at most once.  This test renders a dense page as tiles with and
 // without the bounds, asserts the counters (one page measurement for all
@@ -140,7 +140,7 @@ std::size_t DensePointCount(const Page& page) {
 }
 
 void TestCullBounds() {
-    std::printf("--- PERF-072: tile render cull bounds ---\n");
+    std::printf("--- tile render cull bounds ---\n");
     Document document = Document::CreateBlank();
     document.PageAt(0) = MakeDensePage();
     document.TouchPage(0);
@@ -185,7 +185,7 @@ void TestCullBounds() {
     Check(boundsPoints == totalPoints, "the one measurement walked the page's points once");
 
     // The same renders without caller-supplied bounds measure per tile: this is
-    // the pre-PERF-072 cost (O(page points) per region render).
+    // the previous cost (O(page points) per region render).
     cnote::render::ResetPageObjectBoundsCounters();
     cnote::render::PageRenderParams unbounded = params;
     unbounded.objectBounds = nullptr;
@@ -238,7 +238,7 @@ void TestCullBounds() {
 }
 
 void TestWarmSurfaceHit() {
-    std::printf("--- PERF-031: warm surface hit key ---\n");
+    std::printf("--- warm surface hit key ---\n");
     Page page = MakeDensePage();
     page.width = 400.0f;
     page.height = 300.0f;
@@ -292,7 +292,7 @@ void TestWarmSurfaceHit() {
 }
 
 void TestMutationInvalidation() {
-    std::printf("--- PERF-031: every mutation kind invalidates ---\n");
+    std::printf("--- every mutation kind invalidates ---\n");
     cnote::AppManager manager;
     cnote::qt::QtDocumentController controller(manager);
     controller.NewBlankDocument();
@@ -477,7 +477,7 @@ void TestMutationInvalidation() {
 // cached after A cancels (the restore is also epoch-less).  The per-page
 // transient revision therefore lives in the session, keyed by page epoch.
 void TestTwoViewTransientIsolation() {
-    std::printf("--- PERF-031: session-owned revision across views ---\n");
+    std::printf("--- session-owned revision across views ---\n");
     cnote::AppManager manager;
     cnote::qt::QtDocumentController viewA(manager);
     viewA.NewBlankDocument();
@@ -565,7 +565,7 @@ void TestTwoViewTransientIsolation() {
 }
 
 void TestEngineGenerationKey() {
-    std::printf("--- PERF-031: LaTeX engine lifetime is part of the key ---\n");
+    std::printf("--- LaTeX engine lifetime is part of the key ---\n");
     Page page = MakeDensePage();
     page.width = 400.0f;
     page.height = 300.0f;

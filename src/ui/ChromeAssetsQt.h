@@ -40,7 +40,7 @@ void EnsureChromeResources();
 [[nodiscard]] QPixmap ChromeIconPixmap(const QString& fileName, const QSize& size, const QColor& color, qreal devicePixelRatio = 1.0);
 
 // Diagnostic counter: ChromeIconPath resolutions.  A cache hit in
-// ChromeIconPixmap must resolve no path (PERF-046).
+// ChromeIconPixmap must resolve no path.
 [[nodiscard]] std::uint64_t ChromeIconPathResolutionCount() noexcept;
 void ResetChromeIconPathResolutionCount() noexcept;
 

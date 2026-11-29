@@ -1,4 +1,4 @@
-// PERF-062 clipboard codec and byte-layout contract.
+// Clipboard codec and byte-layout contract.
 //
 // Deterministic (no OS clipboard): the CTSB encoder's exact bytes are pinned,
 // the decoder reproduces that fixture, declared record counts cannot reserve

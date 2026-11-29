@@ -113,7 +113,7 @@ QString FormatFontSizeValue(float size) {
 }
 
 // The toolbar's cached text-format state is only a repaint trigger when it
-// differs from what the popup already shows (PERF-038: every chrome refresh
+// differs from what the popup already shows (every chrome refresh
 // used to repaint for the same style).
 bool SameTextStyle(const std::optional<PageTextStyle>& left, const std::optional<PageTextStyle>& right) {
     if (left.has_value() != right.has_value()) {
@@ -879,7 +879,7 @@ public:
     void Configure(const QRect& hostClientRect) {
         // PositionOverlays runs on every reveal tick, host resize and frame
         // change; only a real change may reposition or repaint the overlay
-        // (PERF-041).  The layout also depends on the band height while the
+        //.  The layout also depends on the band height while the
         // wheel is open across a maximize toggle.
         const qreal toolbarHeight = qt::ToolbarHeight(owner_->maximized_);
         if (geometry() == hostClientRect) {
@@ -2719,7 +2719,7 @@ void ToolbarWidget::SetColorIndex(std::size_t index) {
     // re-seeded with the current palette/index by its own open path
     // (TogglePaletteMenu/TogglePaletteWheel).  Skipping it here keeps every
     // broad chrome refresh from copying the palette into hidden overlays and
-    // repainting them (PERF-038).
+    // repainting them.
     if (activeOverlay_ == OverlayId::PaletteMenu && paletteMenuPopup_ != nullptr) {
         paletteMenuPopup_->SetState(settings_.palette, index);
     }

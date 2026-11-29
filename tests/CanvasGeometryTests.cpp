@@ -143,7 +143,7 @@ void TypeText(QWidget& widget, const QString& text) {
     }
 }
 
-// --- PERF-003 page-layout parity oracle ------------------------------------
+// --- Page-layout parity oracle ---------------------------------------------
 //
 // The pre-cache CanvasWidget::CalculatePageViews, kept verbatim (same float
 // expressions, same integer rounding) so a long document at several zooms and
@@ -913,7 +913,7 @@ int main(int argc, char** argv) {
     }
 
     // (f1b) Session replacement releases pending marks and gesture buffers
-    // instead of painting refs into the old document (PERF-036).
+    // instead of painting refs into the old document.
     {
         cnote::qt::QtDocumentController sessionController(manager);
         sessionController.NewBlankDocument();
@@ -961,7 +961,7 @@ int main(int argc, char** argv) {
         };
         Check(trailPixels(canvas.grab().toImage()) == 0, "no eraser trail before erasing");
         SendMouse(canvas, QEvent::MouseButtonPress, center + QPointF(-100.0, 0.0), Qt::LeftButton, Qt::LeftButton);
-        // PERF-026: a resting head is the same geometry on every frame, so
+        // A resting head is the same geometry on every frame, so
         // repeated repaints must reuse the trail's outline, painter path and
         // centerline scratch instead of growing them.
         canvas.grab();
@@ -1467,7 +1467,7 @@ int main(int argc, char** argv) {
             "scrolling back to a nearby page reuses its cached raster");
     }
 
-    // --- PERF-003: cached document-space page layout ------------------------
+    // --- Cached document-space page layout ----------------------------------
     //
     // The layout cache must reproduce the pre-cache views exactly at every
     // zoom and fractional pan in short and long documents, invalidate through
@@ -1676,7 +1676,7 @@ int main(int argc, char** argv) {
             "pointer-event page-view work does not scale with the page count");
     }
 
-    // --- PERF-003: selections that overhang their page ----------------------
+    // --- Selections that overhang their page --------------------------------
     //
     // An auto-height text box can extend below its page.  The selection chrome
     // and its handles must still paint and hit-test while the page itself is
