@@ -1687,6 +1687,7 @@ std::size_t CanvasWidget::CachedTileCount() const {
 void CanvasWidget::paintEvent(QPaintEvent* event) {
     lastPaintSurfaceBytes_ = 0;
     lastLiveStrokePaintPoints_ = 0;
+    lastPaintRegion_ = event->region();
     const float devicePixelRatio = static_cast<float>(devicePixelRatioF());
     if (cachedDevicePixelRatio_ != devicePixelRatio) {
         // Display/DPR change: raster caches are keyed by their effective scale.
@@ -3509,22 +3510,35 @@ std::optional<std::size_t> CanvasWidget::PageWithPdfTextAt(const QPointF& logica
     // counts only when one of its PDF character boxes contains the point.
     const std::optional<CanvasPageView> view = HitTestPageView(logical);
     if (!view.has_value() || !view->valid) {
+        pdfTextProbe_.valid = false;
         return std::nullopt;
     }
     const std::vector<PdfTextCharBox>* boxes = controller_.PdfTextCharBoxesFor(view->pageIndex);
-    if (boxes == nullptr) {
-        return std::nullopt;
-    }
     const Vec2 pagePoint = ScreenToPage(*view, logical, false);
-    for (const PdfTextCharBox& box : *boxes) {
-        if (pagePoint.x >= box.left
-            && pagePoint.x <= box.right
-            && pagePoint.y >= box.top
-            && pagePoint.y <= box.bottom) {
-            return view->pageIndex;
+    const std::uint64_t pageEpoch = controller_.DocumentRef().PageEpoch(view->pageIndex);
+    if (pdfTextProbe_.valid
+        && pdfTextProbe_.pageIndex == view->pageIndex
+        && pdfTextProbe_.pageEpoch == pageEpoch
+        && pdfTextProbe_.boxes == boxes
+        && pdfTextProbe_.pagePoint.x == pagePoint.x
+        && pdfTextProbe_.pagePoint.y == pagePoint.y) {
+        return pdfTextProbe_.hit ? std::optional<std::size_t>(view->pageIndex) : std::nullopt;
+    }
+    bool hit = false;
+    if (boxes != nullptr) {
+        ++pdfTextProbeScans_;
+        for (const PdfTextCharBox& box : *boxes) {
+            if (pagePoint.x >= box.left
+                && pagePoint.x <= box.right
+                && pagePoint.y >= box.top
+                && pagePoint.y <= box.bottom) {
+                hit = true;
+                break;
+            }
         }
     }
-    return std::nullopt;
+    pdfTextProbe_ = PdfTextProbeResult { view->pageIndex, pageEpoch, boxes, pagePoint, hit, true };
+    return hit ? std::optional<std::size_t>(view->pageIndex) : std::nullopt;
 }
 
 namespace {
@@ -3554,6 +3568,223 @@ std::size_t NearestPdfTextIndex(const std::vector<PdfTextCharBox>& boxes, Vec2 p
 }
 
 }  // namespace
+
+std::size_t CanvasWidget::NearestPdfTextBoxIndex(
+    const std::vector<PdfTextCharBox>& boxes, Vec2 point) const {
+    ++pdfTextNearestScans_;
+    return NearestPdfTextIndex(boxes, point);
+}
+
+CanvasWidget::PdfTextRange CanvasWidget::PdfTextRangeOf(const SelectionGesture& gesture) {
+    // A range only exists while the drag's current point is on the anchor page;
+    // SyncPdfTextDragRange clears it when the pointer leaves.
+    if (gesture.mode != SelectionGesture::Mode::PdfText
+        || !gesture.pdfPage.has_value() || !gesture.pdfRangeValid
+        || gesture.pdfBoxes == nullptr) {
+        return {};
+    }
+    return PdfTextRange {
+        *gesture.pdfPage, gesture.pdfBoxes, gesture.pdfFirstIndex, gesture.pdfLastIndex, true };
+}
+
+QRegion CanvasWidget::PdfTextRangeRegion(const PdfTextRange& range) const {
+    if (!range.valid || range.boxes == nullptr || range.last < range.first) {
+        return {};
+    }
+    const Document& document = controller_.DocumentRef();
+    if (range.pageIndex >= document.PageCount()) {
+        return {};
+    }
+    const CanvasPageView view = CalculatePageView(range.pageIndex);
+    if (controller_.PdfTextCharBoxesFor(range.pageIndex) != range.boxes) {
+        // The controller evicted or replaced the vector this range indexes;
+        // the cached pointer may be dangling, so repaint the page instead.
+        return view.valid ? QRegion(view.rect.toAlignedRect().intersected(rect())) : QRegion();
+    }
+    QRegion region;
+    AddPdfGlyphRegion(view, document.PageAt(range.pageIndex), *range.boxes,
+        range.first, range.last, region);
+    return region;
+}
+
+QRectF CanvasWidget::PdfTextGlyphRect(
+    const CanvasPageView& view, const Page& page, const PdfTextCharBox& box) {
+    if (!view.valid || view.scale <= 0.0f) {
+        return {};
+    }
+    // The reference's 0.75 / scale padding, clamped to the page.
+    const float padding = 0.75f / view.scale;
+    const float left = std::max(0.0f, box.left - padding);
+    const float top = std::max(0.0f, box.top - padding);
+    const float right = std::min(page.width, box.right + padding);
+    const float bottom = std::min(page.height, box.bottom + padding);
+    if (right <= left || bottom <= top) {
+        return {};
+    }
+    return QRectF(
+        view.rect.left() + (static_cast<qreal>(left) * view.scale),
+        view.rect.top() + (static_cast<qreal>(top) * view.scale),
+        static_cast<qreal>(right - left) * view.scale,
+        static_cast<qreal>(bottom - top) * view.scale);
+}
+
+void CanvasWidget::AddPdfGlyphRegion(const CanvasPageView& view, const Page& page,
+    const std::vector<PdfTextCharBox>& boxes, std::size_t first, std::size_t last,
+    QRegion& region) const {
+    if (!view.valid || view.scale <= 0.0f || boxes.empty() || last < first) {
+        return;
+    }
+    const std::size_t end = std::min(last, boxes.size() - 1U);
+    for (std::size_t index = first; index <= end; ++index) {
+        const QRectF glyph = PdfTextGlyphRect(view, page, boxes[index]);
+        if (glyph.isEmpty()) {
+            continue;
+        }
+        // One pixel of margin covers the antialiased fill edge.
+        const QRect covered = glyph.toAlignedRect().adjusted(-1, -1, 1, 1).intersected(rect());
+        if (!covered.isEmpty()) {
+            region += covered;
+        }
+    }
+}
+
+QRegion CanvasWidget::PdfTextRangeChangeRegion(
+    const PdfTextRange& before, const PdfTextRange& after, const CanvasPageView* knownView) const {
+    // Both ranges normally index the same page's box vector during a drag.  A
+    // different vector or page (source replacement, eviction, or a new gesture
+    // before the old highlight was committed) falls back to repainting those
+    // pages, because the old indices cannot be mapped safely.
+    const Document& document = controller_.DocumentRef();
+    const auto stillLive = [this, &document](const PdfTextRange& range) {
+        return range.valid && range.boxes != nullptr && range.pageIndex < document.PageCount()
+            && controller_.PdfTextCharBoxesFor(range.pageIndex) == range.boxes;
+    };
+    const bool beforeLive = stillLive(before);
+    const bool afterLive = stillLive(after);
+    const auto addPageRect = [this, &document](std::size_t pageIndex, QRegion& region) {
+        if (pageIndex >= document.PageCount()) {
+            return;
+        }
+        const CanvasPageView view = CalculatePageView(pageIndex);
+        if (view.valid) {
+            region += view.rect.toAlignedRect().intersected(rect());
+        }
+    };
+    QRegion region;
+    if (before.valid && !beforeLive) {
+        addPageRect(before.pageIndex, region);
+    }
+    if (after.valid && !afterLive) {
+        addPageRect(after.pageIndex, region);
+    }
+    const PdfTextRange* live = afterLive ? &after : (beforeLive ? &before : nullptr);
+    if (live == nullptr) {
+        return region;
+    }
+    const CanvasPageView view = knownView != nullptr && knownView->valid
+            && knownView->pageIndex == live->pageIndex
+        ? *knownView
+        : CalculatePageView(live->pageIndex);
+    const Page& page = document.PageAt(live->pageIndex);
+    if (beforeLive && afterLive && before.boxes == after.boxes
+        && before.pageIndex == after.pageIndex) {
+        // Only glyphs whose highlight changes: old-only and new-only prefixes
+        // and suffixes of the two contiguous ranges.
+        if (before.first < after.first) {
+            AddPdfGlyphRegion(view, page, *live->boxes, before.first,
+                std::min(before.last, after.first - 1U), region);
+        }
+        if (after.first < before.first) {
+            AddPdfGlyphRegion(view, page, *live->boxes, after.first,
+                std::min(after.last, before.first - 1U), region);
+        }
+        if (before.last > after.last) {
+            AddPdfGlyphRegion(view, page, *live->boxes, std::max(before.first, after.last + 1U),
+                before.last, region);
+        }
+        if (after.last > before.last) {
+            AddPdfGlyphRegion(view, page, *live->boxes, std::max(after.first, before.last + 1U),
+                after.last, region);
+        }
+        return region;
+    }
+    if (beforeLive && afterLive && before.boxes != after.boxes) {
+        addPageRect(before.pageIndex, region);
+        addPageRect(after.pageIndex, region);
+        return region;
+    }
+    if (beforeLive) {
+        AddPdfGlyphRegion(view, page, *live->boxes, before.first, before.last, region);
+    }
+    if (afterLive) {
+        AddPdfGlyphRegion(view, page, *live->boxes, after.first, after.last, region);
+    }
+    return region;
+}
+
+void CanvasWidget::SyncPdfTextDragRange(
+    SelectionGesture& gesture, const CanvasPageView* knownView) const {
+    gesture.pdfRangeValid = false;
+    if (gesture.mode != SelectionGesture::Mode::PdfText || !gesture.pdfPage.has_value()) {
+        gesture.pdfAnchorValid = false;
+        gesture.pdfCurrentValid = false;
+        return;
+    }
+    const std::size_t pageIndex = *gesture.pdfPage;
+    const std::vector<PdfTextCharBox>* boxes = controller_.PdfTextCharBoxesFor(pageIndex);
+    if (boxes == nullptr || boxes->empty()) {
+        gesture.pdfAnchorValid = false;
+        gesture.pdfCurrentValid = false;
+        return;
+    }
+    const CanvasPageView view = knownView != nullptr ? *knownView : CalculatePageView(pageIndex);
+    if (!view.valid || view.scale <= 0.0f) {
+        gesture.pdfAnchorValid = false;
+        gesture.pdfCurrentValid = false;
+        return;
+    }
+    const std::uint64_t epoch = controller_.DocumentRef().PageEpoch(pageIndex);
+    if (gesture.pdfBoxes != boxes || gesture.pdfEpoch != epoch) {
+        // The controller's cache entry (or the page's rotation) changed: the
+        // cached indices name a different vector.
+        gesture.pdfBoxes = boxes;
+        gesture.pdfEpoch = epoch;
+        gesture.pdfAnchorValid = false;
+        gesture.pdfCurrentValid = false;
+    }
+    const Vec2 anchorPage = ScreenToPage(view, gesture.anchor, false);
+    if (!gesture.pdfAnchorValid
+        || gesture.pdfAnchorPage.x != anchorPage.x
+        || gesture.pdfAnchorPage.y != anchorPage.y) {
+        gesture.pdfAnchorIndex = NearestPdfTextBoxIndex(*boxes, anchorPage);
+        gesture.pdfAnchorPage = anchorPage;
+        gesture.pdfAnchorValid = true;
+    }
+    // The highlight only exists while the moving endpoint is on the anchor
+    // page (paint and the reference both suppress it otherwise).  Page views
+    // never overlap, so containment on the anchor page's view is the same
+    // test as HitTestPageView without rebuilding every page view.
+    if (!view.rect.contains(gesture.current)) {
+        gesture.pdfCurrentValid = false;
+        return;
+    }
+    const Vec2 currentPage = ScreenToPage(view, gesture.current, false);
+    if (!gesture.pdfCurrentValid
+        || gesture.pdfCurrentPage.x != currentPage.x
+        || gesture.pdfCurrentPage.y != currentPage.y) {
+        gesture.pdfCurrentIndex = (gesture.pdfAnchorValid && currentPage.x == anchorPage.x
+                                      && currentPage.y == anchorPage.y)
+            ? gesture.pdfAnchorIndex
+            : NearestPdfTextBoxIndex(*boxes, currentPage);
+        gesture.pdfCurrentPage = currentPage;
+        gesture.pdfCurrentValid = true;
+    }
+    gesture.pdfFirstIndex = std::min(gesture.pdfAnchorIndex, gesture.pdfCurrentIndex);
+    gesture.pdfLastIndex = std::max(gesture.pdfAnchorIndex, gesture.pdfCurrentIndex);
+    if (gesture.pdfLastIndex < boxes->size()) {
+        gesture.pdfRangeValid = true;
+    }
+}
 
 std::optional<SelectionHit> CanvasWidget::HitTestSelectionObject(const QPointF& logical, std::size_t pageIndex) const {
     const std::optional<CanvasPageView> view = HitTestPageView(logical);
@@ -4332,8 +4563,13 @@ void CanvasWidget::ClearSelection() {
 
 void CanvasWidget::UpdateSelectionOverlay(
     const QPointF& anchor, const QPointF& current, bool lasso, const std::vector<QPointF>& lassoPoints) {
-    // Repaint where the marquee was plus where it is now.
-    const QRect before = OverlayDirtyRect();
+    // Repaint where the marquee was plus where it is now.  A PDF text drag
+    // repaints only the glyphs whose highlight changes: the old and the new
+    // range differ by the character samples that entered or left it.
+    const bool wasPdf = selection_.mode == SelectionGesture::Mode::PdfText
+        && selection_.pdfPage.has_value();
+    const QRect beforeRect = wasPdf ? QRect() : OverlayDirtyRect();
+    const PdfTextRange beforePdf = PdfTextRangeOf(selection_);
     // A lasso anchored on PDF text drags a text selection instead of a marquee
     // (Selection.cpp:7237-7241 suppresses the overlay and App paints the
     // covered characters). The probe runs once: the anchor never moves.
@@ -4348,6 +4584,11 @@ void CanvasWidget::UpdateSelectionOverlay(
         selection_.pdfPage.reset();
         selection_.mode = SelectionGesture::Mode::Box;
     }
+    if (selection_.mode != SelectionGesture::Mode::PdfText) {
+        selection_.pdfAnchorValid = false;
+        selection_.pdfCurrentValid = false;
+        selection_.pdfRangeValid = false;
+    }
     selection_.anchor = anchor;
     selection_.current = current;
     // The complete path is published only when the gesture starts (one point);
@@ -4358,12 +4599,32 @@ void CanvasWidget::UpdateSelectionOverlay(
     for (const QPointF& point : lassoPoints) {
         AppendSelectionLassoPoint(point);
     }
-    const QRect after = OverlayDirtyRect();
-    MarkTransientDirty(before.isEmpty() ? after : (after.isEmpty() ? before : before.united(after)));
+    const CanvasPageView pdfView = selection_.mode == SelectionGesture::Mode::PdfText
+            && selection_.pdfPage.has_value()
+        ? CalculatePageView(*selection_.pdfPage)
+        : CanvasPageView {};
+    if (selection_.mode == SelectionGesture::Mode::PdfText) {
+        SyncPdfTextDragRange(selection_, pdfView.valid ? &pdfView : nullptr);
+    }
+    const bool isPdf = selection_.mode == SelectionGesture::Mode::PdfText
+        && selection_.pdfPage.has_value();
+    const QRect afterRect = isPdf ? QRect() : OverlayDirtyRect();
+    QRegion dirty = PdfTextRangeChangeRegion(beforePdf, PdfTextRangeOf(selection_),
+        pdfView.valid ? &pdfView : nullptr);
+    if (!beforeRect.isEmpty()) {
+        dirty += beforeRect;
+    }
+    if (!afterRect.isEmpty()) {
+        dirty += afterRect;
+    }
+    MarkTransientDirty(dirty);
 }
 
 void CanvasWidget::UpdateSelectionOverlayProgress(const QPointF& anchor, const QPointF& current, bool lasso) {
-    const QRect before = OverlayDirtyRect();
+    const bool wasPdf = selection_.mode == SelectionGesture::Mode::PdfText
+        && selection_.pdfPage.has_value();
+    const QRect beforeRect = wasPdf ? QRect() : OverlayDirtyRect();
+    const PdfTextRange beforePdf = PdfTextRangeOf(selection_);
     if (lasso) {
         selection_.mode = selection_.pdfPage.has_value()
             ? SelectionGesture::Mode::PdfText
@@ -4372,10 +4633,44 @@ void CanvasWidget::UpdateSelectionOverlayProgress(const QPointF& anchor, const Q
         selection_.pdfPage.reset();
         selection_.mode = SelectionGesture::Mode::Box;
     }
+    if (selection_.mode != SelectionGesture::Mode::PdfText) {
+        selection_.pdfAnchorValid = false;
+        selection_.pdfCurrentValid = false;
+        selection_.pdfRangeValid = false;
+    }
     selection_.anchor = anchor;
     selection_.current = current;
-    const QRect after = OverlayDirtyRect();
-    MarkTransientDirty(before.isEmpty() ? after : (after.isEmpty() ? before : before.united(after)));
+    const CanvasPageView pdfView = selection_.mode == SelectionGesture::Mode::PdfText
+            && selection_.pdfPage.has_value()
+        ? CalculatePageView(*selection_.pdfPage)
+        : CanvasPageView {};
+    if (selection_.mode == SelectionGesture::Mode::PdfText) {
+        // The moving endpoint is resolved here, once per pointer sample; the
+        // next paint reuses it instead of scanning again.
+        SyncPdfTextDragRange(selection_, pdfView.valid ? &pdfView : nullptr);
+    }
+    const bool isPdf = selection_.mode == SelectionGesture::Mode::PdfText
+        && selection_.pdfPage.has_value();
+    const QRect afterRect = isPdf ? QRect() : OverlayDirtyRect();
+    QRegion dirty = PdfTextRangeChangeRegion(beforePdf, PdfTextRangeOf(selection_),
+        pdfView.valid ? &pdfView : nullptr);
+    if (!beforeRect.isEmpty()) {
+        dirty += beforeRect;
+    }
+    if (!afterRect.isEmpty()) {
+        dirty += afterRect;
+    }
+    const Document& document = controller_.DocumentRef();
+    if (isPdf && dirty.isEmpty() && selection_.pdfRangeValid && pdfView.valid
+        && selection_.pdfBoxes != nullptr && *selection_.pdfPage < document.PageCount()) {
+        // The pointer moved within one glyph: no highlight pixel changes, but
+        // the router still asks for a repaint.  Queue that glyph so the canvas
+        // repaints a bounded region instead of falling back to the whole
+        // widget.
+        AddPdfGlyphRegion(pdfView, document.PageAt(*selection_.pdfPage), *selection_.pdfBoxes,
+            selection_.pdfCurrentIndex, selection_.pdfCurrentIndex, dirty);
+    }
+    MarkTransientDirty(dirty);
 }
 
 void CanvasWidget::AppendSelectionLassoPoint(const QPointF& point) {
@@ -4396,8 +4691,14 @@ void CanvasWidget::AppendSelectionLassoPoint(const QPointF& point) {
 }
 
 void CanvasWidget::CancelSelectionOverlay() {
-    // Drop the live marquee/lasso/pdf drag without committing it.
-    const QRect dirty = OverlayDirtyRect();
+    // Drop the live marquee/lasso/pdf drag without committing it, clearing
+    // exactly the pixels it painted.
+    QRegion dirty;
+    if (selection_.mode == SelectionGesture::Mode::PdfText && selection_.pdfPage.has_value()) {
+        dirty = PdfTextRangeRegion(PdfTextRangeOf(selection_));
+    } else {
+        dirty = QRegion(OverlayDirtyRect());
+    }
     selection_ = SelectionGesture {};
     MarkTransientDirty(dirty);
 }
@@ -4440,11 +4741,26 @@ void CanvasWidget::CommitSelection(
     if (pdfDragPage.has_value() && *pdfDragPage == view->pageIndex) {
         if (const std::vector<PdfTextCharBox>* boxes = controller_.PdfTextCharBoxesFor(*pdfDragPage);
             boxes != nullptr && !boxes->empty()) {
+            // The drag resolved both endpoints already: the anchor once at
+            // press, the moving endpoint at its last sample.  Reuse them when
+            // they still name this view; an off-page release or a direct
+            // caller with different arguments falls back to the same nearest
+            // scan the uncached path ran.
+            SyncPdfTextDragRange(gesture, &*view);
+            const bool sameBoxes = gesture.pdfBoxes == boxes;
+            const std::size_t anchorIndex = sameBoxes && gesture.pdfAnchorValid
+                    && gesture.pdfAnchorPage.x == anchorPage.x
+                    && gesture.pdfAnchorPage.y == anchorPage.y
+                ? gesture.pdfAnchorIndex
+                : NearestPdfTextBoxIndex(*boxes, anchorPage);
+            const std::size_t currentIndex = sameBoxes && gesture.pdfCurrentValid
+                    && gesture.pdfCurrentPage.x == currentPage.x
+                    && gesture.pdfCurrentPage.y == currentPage.y
+                ? gesture.pdfCurrentIndex
+                : NearestPdfTextBoxIndex(*boxes, currentPage);
             PageSelection selection;
-            const std::size_t firstIndex = std::min(
-                NearestPdfTextIndex(*boxes, anchorPage), NearestPdfTextIndex(*boxes, currentPage));
-            const std::size_t lastIndex = std::max(
-                NearestPdfTextIndex(*boxes, anchorPage), NearestPdfTextIndex(*boxes, currentPage));
+            const std::size_t firstIndex = std::min(anchorIndex, currentIndex);
+            const std::size_t lastIndex = std::max(anchorIndex, currentIndex);
             selection.pdfText.assign(boxes->begin() + static_cast<std::ptrdiff_t>(firstIndex),
                 boxes->begin() + static_cast<std::ptrdiff_t>(lastIndex + 1U));
             // The reference clears every other selection vector when pdf text
@@ -5505,11 +5821,11 @@ QRect CanvasWidget::OverlayDirtyRect() const {
     if (!selection_.Active()) {
         return {};
     }
-    // A PDF text drag paints character highlights over the whole page under
-    // the anchor instead of a marquee.
+    // A PDF text drag paints character highlights instead of a marquee; its
+    // dirty rect is the selected glyphs' bounds, not the whole page.
     if (selection_.mode == SelectionGesture::Mode::PdfText && selection_.pdfPage.has_value()) {
-        const CanvasPageView view = CalculatePageView(*selection_.pdfPage);
-        return view.valid ? view.rect.toAlignedRect().intersected(rect()) : rect();
+        const QRegion region = PdfTextRangeRegion(PdfTextRangeOf(selection_));
+        return region.isEmpty() ? QRect() : region.boundingRect();
     }
     if (selection_.mode == SelectionGesture::Mode::Lasso && selection_.lassoBoundsValid) {
         // The bounds are tracked as points are appended (explicit min/max:
@@ -5664,22 +5980,13 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         }
         const Document& document = controller_.DocumentRef();
         const Page& page = document.PageAt(view.pageIndex);
-        // Padding shrinks with zoom like the reference's 0.75 / scale.
-        const float padding = 0.75f / view.scale;
+        // Padding shrinks with zoom like the reference's 0.75 / scale; the
+        // damage region uses the same rect helper as this fill.
         const auto paintBox = [&](const PdfTextCharBox& box) {
-            const float left = std::max(0.0f, box.left - padding);
-            const float top = std::max(0.0f, box.top - padding);
-            const float right = std::min(page.width, box.right + padding);
-            const float bottom = std::min(page.height, box.bottom + padding);
-            if (right <= left || bottom <= top) {
-                return;
+            const QRectF rect = PdfTextGlyphRect(view, page, box);
+            if (!rect.isEmpty()) {
+                painter.fillRect(rect, pdfHighlight);
             }
-            painter.fillRect(QRectF(
-                view.rect.left() + (static_cast<qreal>(left) * view.scale),
-                view.rect.top() + (static_cast<qreal>(top) * view.scale),
-                static_cast<qreal>(right - left) * view.scale,
-                static_cast<qreal>(bottom - top) * view.scale),
-                pdfHighlight);
         };
 
         if (hasCommitted) {
@@ -5690,20 +5997,17 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         if (!showLive) {
             continue;
         }
-        const std::vector<PdfTextCharBox>* boxes = controller_.PdfTextCharBoxesFor(view.pageIndex);
-        const std::optional<CanvasPageView> currentView = HitTestPageView(selection_.current);
-        if (boxes == nullptr || boxes->empty()
-            || !currentView.has_value() || currentView->pageIndex != view.pageIndex) {
+        // The pointer sample already resolved the range; paint reads it instead
+        // of scanning the char boxes again (the anchor index is scanned once
+        // per drag, the moving endpoint once per move).  The view is passed so
+        // a zoom between samples invalidates only the points that changed.
+        SyncPdfTextDragRange(selection_, &view);
+        if (!selection_.pdfRangeValid || selection_.pdfBoxes == nullptr) {
             continue;
         }
-        const Vec2 anchorPage = ScreenToPage(view, selection_.anchor, false);
-        const Vec2 currentPage = ScreenToPage(*currentView, selection_.current, false);
-        const std::size_t firstIndex = std::min(
-            NearestPdfTextIndex(*boxes, anchorPage), NearestPdfTextIndex(*boxes, currentPage));
-        const std::size_t lastIndex = std::max(
-            NearestPdfTextIndex(*boxes, anchorPage), NearestPdfTextIndex(*boxes, currentPage));
-        for (std::size_t index = firstIndex; index <= lastIndex; ++index) {
-            paintBox((*boxes)[index]);
+        const std::vector<PdfTextCharBox>& boxes = *selection_.pdfBoxes;
+        for (std::size_t index = selection_.pdfFirstIndex; index <= selection_.pdfLastIndex; ++index) {
+            paintBox(boxes[index]);
         }
     }
 

@@ -288,6 +288,14 @@ public:
     // transient-state path (diagnostics for the dirty-rect work: full-widget
     // repaints report the window area).
     [[nodiscard]] std::uint64_t LastTransientRepaintArea() const { return lastTransientRepaintArea_; }
+    // PDF-text work diagnostics (PERF-021): full character-box scans performed
+    // by the cursor probe, and nearest-box resolutions performed by drag
+    // samples (the anchor once per drag, the moving endpoint once per move).
+    [[nodiscard]] std::uint64_t PdfTextProbeScanCount() const { return pdfTextProbeScans_; }
+    [[nodiscard]] std::uint64_t PdfTextNearestScanCount() const { return pdfTextNearestScans_; }
+    // The actual QPaintEvent region of the most recent paint: the check that a
+    // narrowed request reached the widget, not only the dirty-rect arithmetic.
+    [[nodiscard]] QRegion LastPaintRegion() const { return lastPaintRegion_; }
     // Overlay work diagnostics: how many times the live LaTeX source was
     // parsed (source/style changes, not paints) and how many times overlay
     // mask/geometry placement ran (geometry changes and content edits, not
@@ -577,6 +585,32 @@ private:
     [[nodiscard]] std::optional<ObjectRef> TopmostObjectAt(const QPointF& logical, bool includeStrokes) const;
     [[nodiscard]] bool EditOverlayOwnsPoint(const QPointF& logical) const;
     void PaintSelectionOverlay(QPainter& painter);
+    // The live PDF text drag's resolved box range: which controller box vector
+    // it indexes, the inclusive range, and whether the current point is on the
+    // anchor's page (only then is a range selected).
+    struct PdfTextRange {
+        std::size_t pageIndex = 0;
+        const std::vector<PdfTextCharBox>* boxes = nullptr;
+        std::size_t first = 0;
+        std::size_t last = 0;
+        bool valid = false;
+    };
+    // Widget-space region covering one resolved glyph range's highlight fill,
+    // clipped to the widget.
+    [[nodiscard]] QRegion PdfTextRangeRegion(const PdfTextRange& range) const;
+    // The highlight fill rect of one PDF character box: the reference's
+    // 0.75 / scale padding clamped to the page, in widget pixels.  Shared by
+    // the overlay paint and the damage region so the two cannot drift.
+    [[nodiscard]] static QRectF PdfTextGlyphRect(
+        const CanvasPageView& view, const Page& page, const PdfTextCharBox& box);
+    // Adds the highlight-fill rects of `boxes[first..last]` to `region`.
+    void AddPdfGlyphRegion(const CanvasPageView& view, const Page& page,
+        const std::vector<PdfTextCharBox>& boxes, std::size_t first, std::size_t last,
+        QRegion& region) const;
+    // Glyphs entering or leaving between two resolved ranges: exactly the
+    // pixels a drag sample changes, instead of the whole page.
+    [[nodiscard]] QRegion PdfTextRangeChangeRegion(const PdfTextRange& before,
+        const PdfTextRange& after, const CanvasPageView* knownView = nullptr) const;
     // The text-tool drag's box: its logical rect, and the dashed outline.
     [[nodiscard]] QRectF TextCreatePreviewRect() const;
     void PaintTextCreatePreview(QPainter& painter);
@@ -763,9 +797,31 @@ private:
         QPointF lassoMax {};
         bool lassoBoundsValid = false;
         std::optional<std::size_t> pdfPage {};
+        // Resolved PDF text range for this gesture.  The anchor index is
+        // scanned once per drag; the moving endpoint once per pointer sample,
+        // not once per paint.  `pdfBoxes`/`pdfEpoch` identify the controller
+        // cache entry the indices index, and the page-space points catch a
+        // view change between samples.
+        const std::vector<PdfTextCharBox>* pdfBoxes = nullptr;
+        std::uint64_t pdfEpoch = 0;
+        Vec2 pdfAnchorPage {};
+        Vec2 pdfCurrentPage {};
+        std::size_t pdfAnchorIndex = 0;
+        std::size_t pdfCurrentIndex = 0;
+        std::size_t pdfFirstIndex = 0;
+        std::size_t pdfLastIndex = 0;
+        bool pdfAnchorValid = false;
+        bool pdfCurrentValid = false;
+        bool pdfRangeValid = false;
         [[nodiscard]] bool Active() const { return mode != Mode::None; }
     };
     SelectionGesture selection_;
+    [[nodiscard]] static PdfTextRange PdfTextRangeOf(const SelectionGesture& gesture);
+    // Resolves the gesture's anchor/current box indices for the current view,
+    // reusing completed scans.  `knownView` short-circuits the page lookup
+    // when the caller already has the page's view.
+    void SyncPdfTextDragRange(SelectionGesture& gesture, const CanvasPageView* knownView = nullptr) const;
+    [[nodiscard]] std::size_t NearestPdfTextBoxIndex(const std::vector<PdfTextCharBox>& boxes, Vec2 point) const;
     // Page-space selection bounds at the previous move or transform sample,
     // so a sample repaints old ∪ new without measuring the old frame again.
     // Page space (not widget space) so a view change between samples cannot
@@ -917,6 +973,23 @@ private:
     std::size_t lastPaintSurfaceBytes_ = 0;
     std::size_t peakPaintSurfaceBytes_ = 0;
     std::uint64_t lastTransientRepaintArea_ = 0;
+    // Completed cursor PDF-text probe, including a miss (PERF-021): the page,
+    // its epoch, the controller's box vector and the page-space point it
+    // answered.  RefreshCursor asks twice per pointer sample and a press
+    // repeats the hover, so repeated probes cost the comparison, not a scan.
+    struct PdfTextProbeResult {
+        std::size_t pageIndex = 0;
+        std::uint64_t pageEpoch = 0;
+        const std::vector<PdfTextCharBox>* boxes = nullptr;
+        Vec2 pagePoint {};
+        bool hit = false;
+        bool valid = false;
+    };
+    mutable PdfTextProbeResult pdfTextProbe_;
+    mutable std::uint64_t pdfTextProbeScans_ = 0;
+    mutable std::uint64_t pdfTextNearestScans_ = 0;
+    // The last paint's actual region (PERF-021 damage evidence).
+    QRegion lastPaintRegion_ {};
     std::uint64_t latexPreviewParses_ = 0;
     std::uint64_t overlayPlacements_ = 0;
     std::uint64_t latexPopupRefreshes_ = 0;
