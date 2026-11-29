@@ -12,6 +12,7 @@
 #include <QRectF>
 
 #include "Document.h"
+#include "render/PageObjectBounds.h"
 #include "render/RasterBudget.h"
 #include "selection/InkOutline.h"
 
@@ -76,12 +77,15 @@ struct PageRenderParams {
     float dashGap = 2.0f;
     // Per-page content epoch (Document::PageEpoch): every committed mutation
     // of THIS page bumps it, so commits elsewhere never invalidate this
-    // surface.  In-place edits that do not (move/transform gestures
-    // mid-flight) only ever touch objects the caller excludes below, so the
-    // surface signature keys on this epoch plus a structural fingerprint
-    // instead of hashing every stroke point - O(objects) per paint instead
-    // of O(points).
+    // surface.  Part of the surface key (see PageSurfaceSignature).
     std::uint64_t contentRevision = 0;
+    // In-place revision of THIS page's content: the session transient
+    // generation while an in-place gesture (move/transform/clone) is mutating
+    // this page, zero otherwise.  Those gestures do not bump the page epoch
+    // until they commit, so this is the only key that changes while one runs.
+    // Scope it per page: the raw session-wide counter would invalidate every
+    // visible page's surface on every gesture sample.
+    std::uint64_t transientGeneration = 0;
     // Optional lazy PDF page background. When set, pages with a PDF source and
     // no stored raster draw their background from the provider at `scale`.
     PdfBackgroundProvider* pdfBackground = nullptr;
@@ -96,6 +100,13 @@ struct PageRenderParams {
     // RenderPageSurfaceRegion to avoid building paths for objects that cannot
     // touch the rendered region.
     std::optional<QRectF> cullRect;
+    // Conservative page-space bounds of every object, parallel to the page's
+    // vectors (render::PageObjectBoundsCache).  The cullRect path uses them
+    // instead of walking each stroke's points for every region or tile render.
+    // They must describe the same page content as the page epoch/transient key
+    // the caller used to build this params object; a size mismatch (or null)
+    // measures the page once for this render instead.
+    const PageObjectBounds* objectBounds = nullptr;
     // Device-pixel rect of the full-page raster a region render covers, in the
     // same top-down space as RenderPageSurface.  Set by the region renderers so
     // a lazy PDF background is requested for just this region instead of
@@ -229,6 +240,14 @@ struct PageSurfaceCache {
     bool failed = false;
 };
 
+// Content key of the raster RenderPageSurface would produce for these inputs:
+// page epoch and page-scoped transient generation, render settings, LaTeX
+// engine lifetime, exclusion/pending-erase lists, stored background raster and
+// PDF background identity.  O(1) in the page's objects - a warm
+// EnsurePageSurface hit hashes no stroke points, text or LaTeX source.  The
+// page epoch (Document::PageEpoch) and transient generation are the caller's
+// contract: every mutation path that changes painted content must bump one of
+// them (tests/PageSurfaceKeyTests.cpp covers each kind).
 [[nodiscard]] std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& params);
 void EnsurePageSurface(PageSurfaceCache& cache, const Page& page, const PageRenderParams& params,
     RasterBudget budget = RasterBudget {});
