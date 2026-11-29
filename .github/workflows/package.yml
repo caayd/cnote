@@ -4,9 +4,14 @@
 # Every packaging rule lives in CMakeLists.txt ("Qt packaging: installed
 # resources, deployment and CPack", owned by the packaging slice) and in
 # tools/verify-package.cmake.  These jobs only invoke them, in this order:
-#   configure -> build -> cmake --install --prefix <stage> ->
+#   configure -> cmake --build --target cnote ->
 #   cpack --config build/CPackConfig.cmake -B dist ->
 #   cmake -P tools/verify-package.cmake over the produced archive.
+# `--target cnote` builds the shipped executable and the libraries and
+# resources it links or stages, not the test executables.  CPack runs the
+# install rules (including Qt deployment) into its own staging tree, so a
+# separate `cmake --install --prefix stage` step would only duplicate that
+# work: its output was never read by CPack or the verifier.
 # No install, deploy, CPack or verifier logic is duplicated here.
 #
 # Evidence scope: the same command sequence was executed locally on Windows x64
@@ -74,7 +79,7 @@ jobs:
           test -n "$compiler"
           echo "CNOTE_CXX_COMPILER=$compiler" >> "$GITHUB_ENV"
 
-      - name: Configure, build, install and package
+      - name: Configure, build and package
         shell: bash
         run: |
           set -euo pipefail
@@ -82,8 +87,7 @@ jobs:
             -DCMAKE_CXX_COMPILER="$CNOTE_CXX_COMPILER" \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
-          cmake --build build
-          cmake --install build --prefix stage
+          cmake --build build --target cnote
           cpack --config build/CPackConfig.cmake -B dist
 
       - name: Verify the packaged ZIP
@@ -119,13 +123,20 @@ jobs:
           version: ${{ env.QT_VERSION }}
           arch: linux_gcc_64
           cache: true
+          # Same dependency policy as ci.yml: the action's broad apt set is
+          # skipped and the next step installs only what the build and the
+          # offscreen verifier need.
+          install-deps: false
 
-      - name: Install platform libraries for the offscreen platform plugin
+      - name: Install build and offscreen-platform libraries
+        timeout-minutes: 10
         run: |
           sudo apt-get update
+          # libgl-dev, libopengl-dev, libegl-dev, libxkbcommon-dev: headers and
+          # link libraries Qt6Gui's CMake package requires (WrapOpenGL, XKB).
           sudo apt-get install -y --no-install-recommends \
-            libglib2.0-0 libfontconfig1 libfreetype6 libgl1 libegl1 libxkbcommon0 \
-            libxkbcommon-x11-0
+            libgl-dev libopengl-dev libegl-dev libxkbcommon-dev \
+            libglib2.0-0 libfontconfig1 libfreetype6 libgl1 libegl1 libxkbcommon0
 
       - name: Fetch and verify PDFium
         run: |
@@ -142,14 +153,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
           echo "CNOTE_PDFIUM_ROOT=$RUNNER_TEMP/pdfium" >> "$GITHUB_ENV"
 
-      - name: Configure, build, install and package
+      - name: Configure, build and package
         run: |
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
             -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
-          cmake --build build
-          cmake --install build --prefix stage
+          cmake --build build --target cnote
           cpack --config build/CPackConfig.cmake -B dist
 
       - name: Verify the packaged TGZ
