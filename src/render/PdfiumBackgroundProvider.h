@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <vector>
 
 #include "render/PdfBackgroundProvider.h"
@@ -49,6 +50,16 @@ public:
     [[nodiscard]] std::optional<QImage> PageBackgroundRegion(
         std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale, const QRect& pixelRect,
         QSize fullPagePixelSize = {}) override;
+
+    // A private provider for one PDF source page that a render worker uses
+    // while this one keeps serving the GUI thread: it holds the source's bytes
+    // (never touching the document) and starts from this cache's warm rasters
+    // of that page at `rasterScale`.  The backend serializes PDFium itself.
+    [[nodiscard]] std::unique_ptr<PdfBackgroundProvider> ThreadSource(
+        std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale) const override;
+    // Takes the rasters a ThreadSource rendered into the canvas cache, so the
+    // GUI's later patches crop the same pixels the worker's tiles used.
+    void AdoptRendered(PdfBackgroundProvider& threadSource) override;
 
     // Drops every cached page, including the negative cache.
     void Invalidate();
@@ -99,6 +110,9 @@ private:
         Key key {};
         QImage image;
         EntryStatus status = EntryStatus::Ready;
+        // Rendered by this instance, as opposed to seeded from the GUI
+        // provider into a thread source (AdoptRendered takes only these).
+        bool rendered = true;
     };
 
     struct Cache {
@@ -121,9 +135,21 @@ private:
     // Stores (or refreshes) an entry, evicting the oldest while over capacity
     // or over the byte budget (never evicting the entry just stored).
     void Store(Cache& cache, const Key& key, QImage image, EntryStatus status) const;
+    // The PDF bytes of `sourceIndex`: the document's for the GUI provider,
+    // the one captured source for a thread source.
+    [[nodiscard]] std::shared_ptr<std::vector<std::uint8_t>> SourceBytes(std::int32_t sourceIndex) const;
+
+    // Thread source: no document access, one fixed source.
+    PdfiumBackgroundProvider(const PdfiumBackend& backend, const Document* identity,
+        std::shared_ptr<std::vector<std::uint8_t>> bytes, std::int32_t sourceIndex);
 
     const PdfiumBackend& backend_;
+    // Resolves source bytes (GUI provider only); null in a thread source.
     const Document* document_ = nullptr;
+    // The document the cache keys name, for both kinds; never dereferenced.
+    const Document* identity_ = nullptr;
+    std::shared_ptr<std::vector<std::uint8_t>> fixedBytes_ {};
+    std::int32_t fixedSource_ = -1;
     std::size_t renderCount_ = 0;
     std::size_t fullPageRenderCount_ = 0;
     std::size_t regionRenderCount_ = 0;

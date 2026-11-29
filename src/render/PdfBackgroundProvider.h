@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 #include <QImage>
@@ -51,6 +52,22 @@ public:
         static_cast<void>(pixelRect);
         static_cast<void>(fullPagePixelSize);
         return std::nullopt;
+    }
+
+    // A provider for one source page that a render worker thread may use while
+    // this one keeps serving the GUI thread, or null when this provider cannot
+    // be used off the GUI thread (the page then renders on the GUI thread).
+    [[nodiscard]] virtual std::unique_ptr<PdfBackgroundProvider> ThreadSource(
+        std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale) const {
+        static_cast<void>(sourceIndex);
+        static_cast<void>(pageIndex);
+        static_cast<void>(rasterScale);
+        return nullptr;
+    }
+    // Takes over what a ThreadSource of this provider rendered (GUI thread,
+    // after the worker is done with it).
+    virtual void AdoptRendered(PdfBackgroundProvider& threadSource) {
+        static_cast<void>(threadSource);
     }
 };
 

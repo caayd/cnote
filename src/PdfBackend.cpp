@@ -8,10 +8,10 @@
 #include <filesystem>
 #include <limits>
 #include <list>
+#include <mutex>
 #include <memory>
 #include <numbers>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -491,16 +491,16 @@ namespace {
 // Document share one) reuses the handle; the stored address is the live
 // vector's, and a strong reference means the allocator cannot reuse it.
 //
-// All calls are GUI-thread-only, like PDFium itself, and completion/modal
-// nested event loops still run on that thread. The cache is an LRU of a few
-// documents, because holding every PDF a session ever opened would retain
-// parsed page trees and font caches.
+// PDFium itself is not thread-safe: every PdfiumBackend entry point holds
+// PdfiumMutex() for its whole use of the library, including this cache, so the
+// canvas' render worker and the GUI thread take turns.  The cache is an LRU of
+// a few documents, because holding every PDF a session ever opened would
+// retain parsed page trees and font caches.
 class PdfDocumentCache {
 public:
     static constexpr std::size_t kMaxCachedDocuments = 8;
 
     [[nodiscard]] FPDF_DOCUMENT Acquire(const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes) {
-        assert(ThreadId() == std::this_thread::get_id());
         if (!pdfBytes) {
             return nullptr;
         }
@@ -570,11 +570,6 @@ private:
         FPDF_DOCUMENT handle = nullptr;
     };
 
-    static const std::thread::id& ThreadId() {
-        static const std::thread::id id = std::this_thread::get_id();
-        return id;
-    }
-
     void Close(CachedDocument& entry) {
         if (entry.handle != nullptr) {
             FPDF_CloseDocument(entry.handle);
@@ -606,6 +601,13 @@ PdfDocumentCache& PdfDocuments() {
     return cache;
 }
 
+// Serializes every use of PDFium (see PdfDocumentCache).  Recursive because
+// entry points such as ExportPdf reach others while holding it.
+std::recursive_mutex& PdfiumMutex() {
+    static std::recursive_mutex mutex;
+    return mutex;
+}
+
 }  // namespace
 
 RasterImage CreateBlankRaster(float pageWidth, float pageHeight, float renderScale) {
@@ -629,6 +631,7 @@ RasterImage CreateBlankRaster(float pageWidth, float pageHeight, float renderSca
 
 std::optional<std::vector<std::uint8_t>> PdfiumBackend::ExtractEmbeddedProject(
     const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!pdfBytes || pdfBytes->empty()) {
         return std::nullopt;
     }
@@ -658,6 +661,7 @@ std::optional<std::vector<std::uint8_t>> PdfiumBackend::ExtractEmbeddedProject(
 namespace { unsigned int pdfiumUsers = 0; }
 
 PdfiumBackend::PdfiumBackend() {
+    const std::lock_guard lock(PdfiumMutex());
     if (pdfiumUsers++ == 0) {
         FPDF_InitLibrary();
         PdfDocuments().Start();
@@ -666,6 +670,7 @@ PdfiumBackend::PdfiumBackend() {
 }
 
 PdfiumBackend::~PdfiumBackend() {
+    const std::lock_guard lock(PdfiumMutex());
     if (initialized_ && --pdfiumUsers == 0) {
         // Cached documents must close while the library still exists.
         PdfDocuments().Shutdown();
@@ -676,6 +681,7 @@ PdfiumBackend::~PdfiumBackend() {
 std::optional<Document> PdfiumBackend::OpenFromMemory(
     const std::filesystem::path& sourcePath,
     std::shared_ptr<std::vector<std::uint8_t>> pdfBytes) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty()) {
         return std::nullopt;
     }
@@ -715,6 +721,7 @@ std::optional<Document> PdfiumBackend::OpenFromMemory(
 }
 
 void PdfiumBackend::HydrateProject(Document& document) const {
+    const std::lock_guard lock(PdfiumMutex());
     // The open handles live in the shared document cache, so every source is
     // parsed once per session; pages are validated individually and only when
     // a page actually references them.
@@ -753,6 +760,7 @@ std::optional<RasterImage> PdfiumBackend::RenderPage(
     const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
     std::size_t pageIndex,
     float renderScale) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty() || renderScale <= 0.0f) {
         return std::nullopt;
     }
@@ -783,6 +791,7 @@ std::optional<RasterImage> PdfiumBackend::RenderPageRegion(
     std::size_t pageIndex,
     float renderScale,
     PdfPixelRect region) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty() || renderScale <= 0.0f) {
         return std::nullopt;
     }
@@ -833,6 +842,7 @@ std::optional<RasterImage> PdfiumBackend::RenderPageRegion(
 std::optional<std::vector<PdfTextCharBox>> PdfiumBackend::ExtractTextCharBoxes(
     const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
     std::size_t pageIndex) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty()) {
         return std::nullopt;
     }
@@ -910,18 +920,22 @@ std::optional<std::vector<PdfTextCharBox>> PdfiumBackend::ExtractTextCharBoxes(
 }
 
 std::size_t PdfiumBackend::DocumentLoadCount() const {
+    const std::lock_guard lock(PdfiumMutex());
     return PdfDocuments().LoadCount();
 }
 
 std::size_t PdfiumBackend::DocumentCloseCount() const {
+    const std::lock_guard lock(PdfiumMutex());
     return PdfDocuments().CloseCount();
 }
 
 std::size_t PdfiumBackend::CachedDocumentCount() const {
+    const std::lock_guard lock(PdfiumMutex());
     return PdfDocuments().EntryCount();
 }
 
 void PdfiumBackend::ReleaseUnreferencedDocuments() {
+    const std::lock_guard lock(PdfiumMutex());
     PdfDocuments().ReleaseUnreferenced();
 }
 
@@ -933,6 +947,7 @@ bool PdfiumBackend::ExportPdf(
     float dashLength,
     float dashGap,
     std::span<const std::uint8_t> embeddedProject) const {
+    const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || filePath.empty() || document.PageCount() == 0U || renderScale <= 0.0f) {
         return false;
     }

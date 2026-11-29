@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 #include <QColor>
 #include <QFont>
@@ -61,8 +62,11 @@ bool IsSpace(char16_t character) {
 // with the application font database so the family resolves identically on
 // machines without it installed.  addApplicationFont needs a QGuiApplication,
 // so registration retries until one exists rather than latching a failure.
+// The canvas' render worker can reach this too, so it registers under a lock.
 void EnsureTextFonts() {
+    static std::mutex mutex;
     static bool registered = false;
+    const std::lock_guard lock(mutex);
     if (registered || QGuiApplication::instance() == nullptr) {
         return;
     }
@@ -173,7 +177,8 @@ void SetScaleLinearPointSize(QTextCharFormat& format, double pointSize) {
 
 double ScaleLinearLineDistance(const QFont& font) {
     // Measured once per font: every layout of the object asks again.
-    static QHash<QString, double> cache;
+    // Per thread: the canvas' render worker lays out text too.
+    thread_local QHash<QString, double> cache;
     const QString key = font.key();
     if (const auto found = cache.constFind(key); found != cache.constEnd()) {
         return *found;

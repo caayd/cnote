@@ -334,6 +334,9 @@ QtMainWindow::QtMainWindow(
     contentLayout_->setSpacing(0);
     canvas_ = new ui::CanvasWidget(controller_, content_);
     canvas_->setMouseTracking(true);
+    // Page rasters render on the canvas' worker thread: panning, scrolling and
+    // zoom settles never wait for a tile or a PDF background.
+    canvas_->SetBackgroundRendering(true);
     // The canvas is the live overlay content: controller-initiated commits
     // (Undo/Redo, a remote commit, session replacement) capture the typed text
     // through it instead of committing an empty value.
@@ -1463,7 +1466,11 @@ void QtMainWindow::PasteSelection() {
     }
 }
 
-QtMainWindow::~QtMainWindow() = default;
+QtMainWindow::~QtMainWindow() {
+    // The render worker uses the controller's PDF backend; stop it while the
+    // controller (a member, destroyed before child widgets) still exists.
+    canvas_->SetBackgroundRendering(false);
+}
 
 bool QtMainWindow::OpenPath(const std::filesystem::path& path) {
     // Finish the live overlay first: its typed content is committed, never

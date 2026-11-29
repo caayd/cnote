@@ -253,6 +253,7 @@ find_package(Qt6 6.11.2 REQUIRED COMPONENTS Widgets GuiPrivate)
 
 add_library(cnote_ui
     src/ui/CanvasWidget.cpp
+    src/ui/PageRenderQueue.cpp
     src/ui/SelectionGeometry.cpp
     src/ui/InlineMathTextEdit.cpp
     src/ui/LayoutQt.cpp

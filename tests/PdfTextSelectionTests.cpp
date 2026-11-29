@@ -604,24 +604,41 @@ int main(int argc, char** argv) {
         showTiled(cold, pan);
         const QImage coldImage = cold.grab().toImage();
 
+        // Text pixels of the cold view that `image` shows as blank paper.
         int coldInk = 0;
-        int missingInk = 0;
-        if (coldImage.size() == pannedImage.size()) {
+        const auto missingInk = [&coldImage, &coldInk](const QImage& image) {
+            int missing = 0;
+            coldInk = 0;
+            if (coldImage.size() != image.size()) {
+                return -1;
+            }
             for (int y = 0; y < coldImage.height(); ++y) {
                 for (int x = 0; x < coldImage.width(); ++x) {
                     if (qGray(coldImage.pixel(x, y)) < 96) {
                         ++coldInk;
-                        if (qGray(pannedImage.pixel(x, y)) > 240) {
-                            ++missingInk;
-                        }
+                        missing += qGray(image.pixel(x, y)) > 240 ? 1 : 0;
                     }
                 }
             }
-        }
-        std::printf("TILED-PDF-PAN coldInk=%d missingInk=%d\n", coldInk, missingInk);
-        Check(coldImage.size() == pannedImage.size(), "the panned and cold views grab the same size");
+            return missing;
+        };
+        const int pannedMissing = missingInk(pannedImage);
+        std::printf("TILED-PDF-PAN coldInk=%d missingInk=%d\n", coldInk, pannedMissing);
         Check(coldInk > 1000, "the cold view shows the PDF text");
-        Check(missingInk == 0, "a pan over cached tiles shows the PDF text a cold render shows");
+        Check(pannedMissing == 0, "a pan over cached tiles shows the PDF text a cold render shows");
+
+        // The same pan with the page rasters rendered on the background
+        // worker (its own PDF source, adopted back into the canvas cache).
+        ui::CanvasWidget background(tiledController);
+        background.SetBackgroundRendering(true);
+        showTiled(background, QPointF());
+        background.FinishPendingRenders();
+        background.PanBy(pan);
+        static_cast<void>(background.grab());
+        background.FinishPendingRenders();
+        const int backgroundMissing = missingInk(background.grab().toImage());
+        std::printf("TILED-PDF-PAN background missingInk=%d\n", backgroundMissing);
+        Check(backgroundMissing == 0, "background-rendered PDF tiles show the text a cold render shows");
         std::filesystem::remove(tiledPath, ec);
     }
 

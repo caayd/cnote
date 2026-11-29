@@ -54,11 +54,73 @@ PdfiumBackgroundProvider::PdfiumBackgroundProvider(const PdfiumBackend& backend,
     std::size_t capacity, std::size_t maxBytes,
     std::size_t thumbnailCapacity, std::size_t thumbnailMaxBytes)
     : backend_(backend),
-      document_(&document) {
+      document_(&document),
+      identity_(&document) {
     canvas_.capacity = std::max<std::size_t>(1U, capacity);
     canvas_.maxBytes = std::max<std::size_t>(1U, maxBytes);
     thumbnails_.capacity = std::max<std::size_t>(1U, thumbnailCapacity);
     thumbnails_.maxBytes = std::max<std::size_t>(1U, thumbnailMaxBytes);
+}
+
+PdfiumBackgroundProvider::PdfiumBackgroundProvider(const PdfiumBackend& backend, const Document* identity,
+    std::shared_ptr<std::vector<std::uint8_t>> bytes, std::int32_t sourceIndex)
+    : backend_(backend),
+      identity_(identity),
+      fixedBytes_(std::move(bytes)),
+      fixedSource_(sourceIndex) {
+    canvas_.capacity = 8U;
+    canvas_.maxBytes = kPdfBackgroundCacheBytes;
+}
+
+std::unique_ptr<PdfBackgroundProvider> PdfiumBackgroundProvider::ThreadSource(
+    std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale) const {
+    std::shared_ptr<std::vector<std::uint8_t>> bytes = SourceBytes(sourceIndex);
+    if (!bytes || bytes->empty()) {
+        return nullptr;
+    }
+    std::unique_ptr<PdfiumBackgroundProvider> source(
+        new PdfiumBackgroundProvider(backend_, identity_, bytes, sourceIndex));
+    // Warm rasters of this page at this scale: a worker crop of them matches
+    // the pixels the GUI already blitted, exactly as a GUI-side render would.
+    // QImage shares the pixels; neither side writes them.
+    const int scaleMilli = static_cast<int>(std::lround(rasterScale * 1000.0f));
+    for (const Entry& entry : canvas_.entries) {
+        if (entry.status == EntryStatus::Ready && !entry.image.isNull() && entry.key.pdfData == bytes.get()
+            && entry.key.source == sourceIndex && entry.key.page == pageIndex
+            && entry.key.scaleMilli == scaleMilli) {
+            Entry seeded = entry;
+            seeded.rendered = false;
+            source->canvas_.bytes += static_cast<std::size_t>(seeded.image.sizeInBytes());
+            source->canvas_.entries.push_back(std::move(seeded));
+        }
+    }
+    return source;
+}
+
+void PdfiumBackgroundProvider::AdoptRendered(PdfBackgroundProvider& threadSource) {
+    auto* source = dynamic_cast<PdfiumBackgroundProvider*>(&threadSource);
+    if (source == nullptr || source->identity_ != identity_) {
+        return;
+    }
+    for (Entry& entry : source->canvas_.entries) {
+        if (!entry.rendered || Lookup(canvas_, entry.key, nullptr)) {
+            continue;
+        }
+        Store(canvas_, entry.key, std::move(entry.image), entry.status);
+    }
+    renderCount_ += source->renderCount_;
+    fullPageRenderCount_ += source->fullPageRenderCount_;
+    regionRenderCount_ += source->regionRenderCount_;
+    failedRenderCount_ += source->failedRenderCount_;
+    source->canvas_ = Cache {};
+}
+
+std::shared_ptr<std::vector<std::uint8_t>> PdfiumBackgroundProvider::SourceBytes(std::int32_t sourceIndex) const {
+    if (document_ == nullptr) {
+        return sourceIndex == fixedSource_ ? fixedBytes_ : nullptr;
+    }
+    const Document::PdfSource* source = document_->PdfSourceAtIndex(sourceIndex);
+    return source != nullptr ? source->pdfData : nullptr;
 }
 
 void PdfiumBackgroundProvider::Invalidate() {
@@ -100,21 +162,21 @@ void PdfiumBackgroundProvider::Store(Cache& cache, const Key& key, QImage image,
 
 QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::int32_t pageIndex,
     float rasterScale, PdfBackgroundUse use) {
-    if (document_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f) {
+    if (identity_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f) {
         return {};
     }
 
     // Validate the current source before trusting the cache: a document may
     // have been retargeted or had its sources replaced under the same address.
-    const Document::PdfSource* source = document_->PdfSourceAtIndex(sourceIndex);
-    if (source == nullptr || !source->pdfData || source->pdfData->empty()) {
+    const std::shared_ptr<std::vector<std::uint8_t>> bytes = SourceBytes(sourceIndex);
+    if (!bytes || bytes->empty()) {
         return {};
     }
 
     Cache& cache = CacheFor(use);
     const Key key {
-        document_,
-        source->pdfData.get(),
+        identity_,
+        bytes.get(),
         sourceIndex,
         pageIndex,
         static_cast<int>(std::lround(rasterScale * 1000.0f)),
@@ -125,7 +187,7 @@ QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::i
         return cached;
     }
 
-    auto raster = backend_.RenderPage(source->pdfData, static_cast<std::size_t>(pageIndex), rasterScale);
+    auto raster = backend_.RenderPage(bytes, static_cast<std::size_t>(pageIndex), rasterScale);
     if (!raster.has_value() || raster->pixels.empty() || raster->width <= 0 || raster->height <= 0) {
         ++failedRenderCount_;
         Store(cache, key, QImage {}, EntryStatus::Failed);
@@ -142,12 +204,12 @@ QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::i
 std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale, const QRect& pixelRect,
     QSize fullPagePixelSize) {
-    if (document_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f
+    if (identity_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f
         || pixelRect.isEmpty()) {
         return std::nullopt;
     }
-    const Document::PdfSource* source = document_->PdfSourceAtIndex(sourceIndex);
-    if (source == nullptr || !source->pdfData || source->pdfData->empty()) {
+    const std::shared_ptr<std::vector<std::uint8_t>> bytes = SourceBytes(sourceIndex);
+    if (!bytes || bytes->empty()) {
         return std::nullopt;
     }
 
@@ -159,8 +221,8 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     // anti-aliasing, which would leave a visible seam in an erase or move
     // patch.
     const Key fullKey {
-        document_,
-        source->pdfData.get(),
+        identity_,
+        bytes.get(),
         sourceIndex,
         pageIndex,
         scaleMilli,
@@ -180,7 +242,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     // match the tiles.  Newest entry first, matching the most recent blit.
     for (auto entry = canvas_.entries.rbegin(); entry != canvas_.entries.rend(); ++entry) {
         if (entry->status != EntryStatus::Ready || entry->image.isNull()
-            || entry->key.document != document_ || entry->key.pdfData != source->pdfData.get()
+            || entry->key.document != identity_ || entry->key.pdfData != bytes.get()
             || entry->key.source != sourceIndex || entry->key.page != pageIndex
             || entry->key.scaleMilli != scaleMilli || entry->key.region.isEmpty()) {
             continue;
@@ -212,8 +274,8 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     }
 
     const Key key {
-        document_,
-        source->pdfData.get(),
+        identity_,
+        bytes.get(),
         sourceIndex,
         pageIndex,
         scaleMilli,
@@ -225,7 +287,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     }
 
     auto raster = backend_.RenderPageRegion(
-        source->pdfData,
+        bytes,
         static_cast<std::size_t>(pageIndex),
         rasterScale,
         PdfPixelRect { pixelRect.x(), pixelRect.y(), pixelRect.width(), pixelRect.height() });

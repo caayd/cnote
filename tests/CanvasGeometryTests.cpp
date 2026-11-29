@@ -1589,6 +1589,89 @@ int main(int argc, char** argv) {
         std::printf("TILE-SEAMS seams=%d\n", seams);
         Check(seams == 0, "adjacent tiles leave no canvas seam at any sub-pixel page origin");
     }
+    // (m) Background rendering: a paint queues the rasters it lacks instead of
+    // rendering them inline, the finished frame is pixel-identical to an inline
+    // render of the same view, and the page below the viewport is rendered
+    // ahead so scrolling to it renders nothing.
+    {
+        cnote::AppManager asyncManager;
+        cnote::qt::QtDocumentController asyncController(asyncManager);
+        asyncController.NewBlankDocument();
+        static_cast<void>(asyncController.InsertPages(1, 4, ui::NewPageDraft {}));
+        const auto showAt = [](ui::CanvasWidget& view, float zoom) {
+            view.resize(1200, 900);
+            view.show();
+            view.SetZoom(zoom);
+            view.CenterOnPage(0);
+            Pump(300);
+        };
+        ui::CanvasWidget inlineCanvas(asyncController);
+        inlineCanvas.SetTool(ui::Tool::Draw);
+        showAt(inlineCanvas, ui::CanvasWidget::kMaxZoom);
+        const QPointF middle = QRectF(inlineCanvas.rect()).center();
+        for (int index = 0; index < 5; ++index) {
+            const QPointF offset(0.0, -120.0 + (index * 60.0));
+            SendMouse(inlineCanvas, QEvent::MouseButtonPress, middle + offset + QPointF(-300.0, 0.0),
+                Qt::LeftButton, Qt::LeftButton);
+            SendMouse(inlineCanvas, QEvent::MouseMove, middle + offset + QPointF(300.0, 20.0),
+                Qt::NoButton, Qt::LeftButton);
+            SendMouse(inlineCanvas, QEvent::MouseButtonRelease, middle + offset + QPointF(300.0, 20.0),
+                Qt::LeftButton, Qt::NoButton);
+        }
+        Pump(100);
+        inlineCanvas.repaint();
+        const QImage inlineFrame = inlineCanvas.grab().toImage();
+        inlineCanvas.hide();
+
+        // A cold canvas: its first paint queues the tiles it lacks and renders
+        // none inline.  grab() paints synchronously; finished renders are only
+        // applied by the event loop, so nothing arrives in between.
+        ui::CanvasWidget asyncCanvas(asyncController);
+        asyncCanvas.SetBackgroundRendering(true);
+        asyncCanvas.resize(1200, 900);
+        asyncCanvas.SetZoom(ui::CanvasWidget::kMaxZoom);
+        asyncCanvas.CenterOnPage(0);
+        static_cast<void>(asyncCanvas.grab());
+        asyncCanvas.show();
+        Check(asyncCanvas.PendingRenderCount() > 0U, "a paint queues the rasters it lacks");
+        Check(asyncCanvas.SurfaceRenderCount() == 0U, "a paint renders no raster inline");
+        asyncCanvas.FinishPendingRenders();
+        Check(asyncCanvas.SurfaceRenderCount() > 0U, "the queued rasters arrive");
+        Pump(300);
+        asyncCanvas.repaint();
+        asyncCanvas.FinishPendingRenders();
+        const QImage asyncFrame = asyncCanvas.grab().toImage();
+        int differing = 0;
+        if (asyncFrame.size() == inlineFrame.size()) {
+            for (int y = 0; y < asyncFrame.height(); ++y) {
+                for (int x = 0; x < asyncFrame.width(); ++x) {
+                    differing += asyncFrame.pixel(x, y) != inlineFrame.pixel(x, y) ? 1 : 0;
+                }
+            }
+        }
+        std::printf("BACKGROUND-RENDER renders=%llu differing=%d\n",
+            static_cast<unsigned long long>(asyncCanvas.SurfaceRenderCount()), differing);
+        Check(asyncCanvas.CachedTileCount() > 0U, "background probe: the page is tiled");
+        Check(asyncFrame.size() == inlineFrame.size() && differing == 0,
+            "background-rendered tiles match an inline render of the same view");
+
+        // Fit zoom: the first page below the viewport is rendered ahead, so
+        // its raster is cached before it scrolls in.
+        asyncCanvas.SetZoom(1.0f);
+        asyncCanvas.CenterOnPage(0);
+        Pump(300);
+        asyncCanvas.repaint();
+        asyncCanvas.FinishPendingRenders();
+        std::size_t below = 0;
+        while (below < 5U && asyncCanvas.CalculatePageView(below).rect.top() <= asyncCanvas.height()) {
+            ++below;
+        }
+        Check(below < 5U && asyncCanvas.CalculatePageView(below).rect.top() < 2 * asyncCanvas.height(),
+            "prefetch probe: a page starts within one viewport below");
+        // One raster per page in view, plus the page below.
+        Check(asyncCanvas.CachedSurfaceCount() >= below + 1U,
+            "the page below the viewport was rendered ahead of the scroll");
+    }
     {
         cnote::AppManager nearbyManager;
         cnote::qt::QtDocumentController nearbyController(nearbyManager);
