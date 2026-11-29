@@ -450,19 +450,27 @@ int main(int argc, char** argv) {
         // Finder/dock file-open requests use the same load path as the startup
         // argument (plan step 7.2).
         app.SetOpenHandler([&window](const std::filesystem::path& path) {
-            static_cast<void>(window.OpenPath(path));
+            window.OpenPathInBackground(path);
         });
-        // The startup file is opened before the window is shown: the first
-        // frame a native expose can paint already carries the document, so a
-        // file argument never flashes an untitled blank page first.
         const std::filesystem::path& fileToOpen = selfCheck ? launch.selfCheckFixture : launch.openPath;
         if (!fileToOpen.empty()) {
-            if (!window.OpenPath(fileToOpen)) {
-                if (selfCheck || capture) {
+            if (selfCheck || capture) {
+                // Scripted runs open before the window exists and fail with a
+                // code when the file cannot load.
+                if (!window.OpenPath(fileToOpen)) {
                     std::fprintf(stderr, "%s: cannot open %s\n", selfCheck ? "self-check" : "capture",
                         cnote::PathToUtf8(fileToOpen).c_str());
+                    exitCode = 3;
                 }
-                exitCode = 3;
+            } else {
+                // The window comes up at once, showing "Opening <name>…" (never
+                // an untitled blank page that the document would replace); a
+                // file that cannot load ends the run with the same code.
+                window.OpenPathInBackground(fileToOpen, [](bool opened) {
+                    if (!opened) {
+                        QCoreApplication::exit(3);
+                    }
+                });
             }
         }
         if (capture) {

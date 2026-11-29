@@ -357,11 +357,14 @@ bool QtDocumentController::OpenFile(const std::filesystem::path& path, std::stri
     if (!document.has_value()) {
         return false;
     }
-
-    auto session = std::make_shared<ProjectSession>();
-    session->document = std::move(*document);
-    AttachSession(std::move(session));
+    AttachLoadedDocument(std::move(*document));
     return true;
+}
+
+void QtDocumentController::AttachLoadedDocument(Document document) {
+    auto session = std::make_shared<ProjectSession>();
+    session->document = std::move(document);
+    AttachSession(std::move(session));
 }
 
 void QtDocumentController::NewBlankDocument() {

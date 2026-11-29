@@ -2,9 +2,11 @@
 
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <array>
 #include <cstdint>
@@ -68,6 +70,16 @@ public:
     // Loads a project or PDF, joining an already-open session for the same file.
     // Returns false without touching the current document when it cannot load.
     [[nodiscard]] bool OpenPath(const std::filesystem::path& path);
+    // The interactive open (Open dialog, recent files, OS open requests,
+    // startup): the file loads on a worker thread while the window stays
+    // responsive and shows "Opening <name>…" instead of any document; its
+    // commands are disabled meanwhile, except open/new/new-window, which
+    // supersede it.  An already-open session is joined at once, as OpenPath
+    // does.  `onFinished` reports whether the document was attached; it is
+    // not called when the user cancels the replacement or another open or New
+    // supersedes this one.
+    void OpenPathInBackground(const std::filesystem::path& path, std::function<void(bool)> onFinished = {});
+    [[nodiscard]] bool OpeningDocument() const { return pendingOpen_.has_value(); }
 
     // Close-confirmation policy seam: the default shows the real
     // Save/Don't Save/Cancel dialog, while tests/harness runs inject a
@@ -252,6 +264,23 @@ private:
     bool SaveAsSynchronously();
     void RecordRecentPath(const std::filesystem::path& path);
     void OpenRecentPath(const std::filesystem::path& path);
+    // Background open (OpenPathInBackground).
+    struct PendingOpen {
+        std::uint64_t id = 0;
+        std::filesystem::path path;
+        std::function<void(bool)> onFinished;
+    };
+    struct LoadResult {
+        std::optional<Document> document;
+        std::string error;
+    };
+    void ApplyBackgroundOpen(std::uint64_t id, LoadResult result);
+    // Drops the pending open, if any, and shows the current document again.
+    void CancelPendingOpen();
+    void SetOpeningState(bool opening);
+    // Shared tail of every successful open: view reset, sidebar, chrome, recent list.
+    void FinishOpen(const std::filesystem::path& path);
+    void ReportOpenError(const std::filesystem::path& path, const std::string& error);
     void CreateChrome();
     [[nodiscard]] settings::Tool ActiveTool() const { return activeTool_; }
     void SetActiveTool(settings::Tool tool);
@@ -346,6 +375,13 @@ private:
     bool textFontsWarmScheduled_ = false;
 
     void ReportError(const QString& text);
+
+    std::optional<PendingOpen> pendingOpen_ {};
+    std::uint64_t nextOpenId_ = 0;
+    // Loads in flight, including superseded ones whose result will be
+    // dropped.  Last member: destruction waits for them before anything else
+    // of the window goes (their completion only posts to it).
+    std::vector<std::future<void>> openLoads_ {};
 };
 
 }  // namespace cnote::qt
