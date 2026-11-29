@@ -25,6 +25,7 @@
 #include <system_error>
 #include <vector>
 
+#include "TestScratch.h"
 #include "settings/SettingsStoreQt.h"
 
 namespace {
@@ -43,8 +44,7 @@ std::string Portable(const QKeySequence& sequence) {
 }
 
 std::filesystem::path ScratchDirectory(const char* name) {
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    const std::filesystem::path scratch = base / (std::string("cnote-settings-") + name);
+    const std::filesystem::path scratch = cnote::test::UniqueScratchPath(std::string("cnote-settings-") + name);
     std::error_code error;
     std::filesystem::remove_all(scratch, error);
     std::filesystem::create_directories(scratch, error);

@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -24,6 +23,7 @@
 #include "PdfBackend.h"
 #include "PdfOverlay.h"
 #include "ProjectFile.h"
+#include "TestScratch.h"
 #include "document/FileIO.h"
 #include "latex/LatexEngine.h"
 #include "render/PageRenderer.h"
@@ -556,10 +556,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const std::filesystem::path dir = std::filesystem::temp_directory_path()
-        / ("cnote-pdf-export-tests-" + std::to_string(static_cast<unsigned long long>(std::rand())));
+    const std::filesystem::path dir = cnote::test::UniqueScratchPath("cnote-pdf-export-tests");
     std::error_code error;
     std::filesystem::create_directories(dir, error);
+    if (error) {
+        std::printf("FAIL: cannot create the scratch directory\n");
+        return 1;
+    }
 
     cnote::PdfiumBackend backend;
 

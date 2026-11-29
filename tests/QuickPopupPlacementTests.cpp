@@ -39,6 +39,7 @@
 #include <QWindow>
 #include <QtTest/QTest>
 
+#include "TestScratch.h"
 #include "Unicode.h"
 #include "qt/QtMainWindow.h"
 #include "settings/SettingsStoreQt.h"
@@ -346,8 +347,7 @@ void RevealRunsOneChromeGeometryPassPerTick() {
 
 std::filesystem::path MakeTempDir(const std::string& name) {
     std::error_code error;
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path(error) / cnote::Utf8ToPath("cnote-quick-popup-" + name);
+    const std::filesystem::path dir = cnote::test::UniqueScratchPath("cnote-quick-popup-" + name);
     std::filesystem::remove_all(dir, error);
     std::filesystem::create_directories(dir, error);
     return dir;

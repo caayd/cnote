@@ -20,6 +20,7 @@
 #include "Document.h"
 #include "ProjectFile.h"
 #include "ProjectSession.h"
+#include "TestScratch.h"
 #include "shell/AppManager.h"
 
 namespace {
@@ -61,7 +62,7 @@ std::shared_ptr<cnote::ProjectSession> MakeSession(const std::filesystem::path& 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
 
-    const std::filesystem::path scratch = std::filesystem::temp_directory_path() / "cnote-session-manager-tests";
+    const std::filesystem::path scratch = cnote::test::UniqueScratchPath("cnote-session-manager-tests");
     std::error_code error;
     std::filesystem::create_directories(scratch, error);
     const std::filesystem::path projectPath = scratch / "project.cnote";

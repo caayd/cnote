@@ -34,6 +34,7 @@
 #include "Document.h"
 #include "PdfBackend.h"
 #include "ProjectFile.h"
+#include "TestScratch.h"
 #include "Unicode.h"
 #include "settings/SettingsStoreQt.h"
 #include "shell/AppManager.h"
@@ -53,8 +54,7 @@ void Check(bool condition, const std::string& message) {
 
 std::filesystem::path MakeTempDir(const std::string& name) {
     std::error_code error;
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path(error) / cnote::Utf8ToPath("cnote-portability-" + name);
+    const std::filesystem::path dir = cnote::test::UniqueScratchPath("cnote-portability-" + name);
     std::filesystem::remove_all(dir, error);
     std::filesystem::create_directories(dir, error);
     return dir;

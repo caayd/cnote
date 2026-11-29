@@ -206,7 +206,16 @@ its CTest `ENVIRONMENT` properties: offscreen everywhere except the Windows
 tests that need the native platform, which either create no window at all or
 keep theirs off screen. A plain `ctest` works after configure - do not force
 `QT_QPA_PLATFORM` globally, because the offscreen plugin's placeholder font
-metrics break the Windows font tests:
+metrics break the Windows font tests.
+
+`ctest --preset dev` runs four tests at a time. Tests may run in parallel and
+two worktrees may test on one machine, so every test builds its fixtures in a
+per-invocation directory under the system temp directory. State that cannot be
+partitioned is serialized with CTest properties: the real clipboard
+(`RESOURCE_LOCK clipboard`), the native window/foreground tests
+(`RESOURCE_LOCK native_window`), and the animation-sampling `input_feel_*`
+runs (`RUN_SERIAL`). Add the matching property to a new test that touches one
+of those instead of relying on timing:
 
 ```bash
 # model/codec tests, no display

@@ -383,8 +383,11 @@ void NoGestureIsAppliedTwice(ui::CanvasWidget& canvas) {
     CheckNear(nativeDelta.y(), -9.0, 0.01, "the native adapter's frame pans y by its translation");
 
     // The adapter consumed that frame; Qt's copies of it must not move the view.
+    // Suppression lasts 200 ms, so the wheel settle (it is dropped and never
+    // animates) stays well inside that window for the native copy checked
+    // below; a 200 ms settle made the two deadlines race.
     touchpad.Router().NoteNativeFrameConsumed();
-    const WheelOutcome duplicateWheel = InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 200);
+    const WheelOutcome duplicateWheel = InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 20);
     Check(duplicateWheel.isNull(), "the wheel Qt synthesises for a consumed native frame is dropped");
     CheckNear((ViewportPan(canvas) - beforeNative).x(), 12.0, 0.01, "the dropped duplicate adds no horizontal pan");
     CheckNear((ViewportPan(canvas) - beforeNative).y(), -9.0, 0.01, "the dropped duplicate adds no vertical pan");

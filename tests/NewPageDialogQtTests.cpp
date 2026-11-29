@@ -33,6 +33,7 @@
 
 #include "Document.h"
 #include "ProjectSession.h"
+#include "TestScratch.h"
 #include "qt/QtDocumentController.h"
 #include "settings/SettingsStoreQt.h"
 #include "shell/AppManager.h"
@@ -52,8 +53,7 @@ void Check(bool condition, const std::string& message) {
 }
 
 std::filesystem::path ScratchDirectory(const char* name) {
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    const std::filesystem::path scratch = base / (std::string("cnote-dialog-") + name);
+    const std::filesystem::path scratch = cnote::test::UniqueScratchPath(std::string("cnote-dialog-") + name);
     std::error_code error;
     std::filesystem::remove_all(scratch, error);
     std::filesystem::create_directories(scratch, error);

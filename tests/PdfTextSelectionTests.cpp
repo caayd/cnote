@@ -19,6 +19,7 @@
 #include <QMouseEvent>
 #include <QRegion>
 
+#include "TestScratch.h"
 #include "qt/QtDocumentController.h"
 #include "shell/AppManager.h"
 #include "document/SelectionClipboardQt.h"
@@ -135,7 +136,14 @@ int main(int argc, char** argv) {
     }
     QApplication app(argc, argv);
 
-    const std::filesystem::path pdfPath = std::filesystem::temp_directory_path() / "cnote-pdf-text-test.pdf";
+    const std::filesystem::path scratch = cnote::test::UniqueScratchPath("cnote-pdf-text");
+    std::error_code scratchError;
+    std::filesystem::create_directories(scratch, scratchError);
+    if (scratchError) {
+        std::printf("FAIL: cannot create the scratch directory\n");
+        return 1;
+    }
+    const std::filesystem::path pdfPath = scratch / "text.pdf";
     {
         const std::vector<std::uint8_t> bytes = BuildTextPdf();
         FILE* file = std::fopen(pdfPath.string().c_str(), "wb");
@@ -506,8 +514,7 @@ int main(int argc, char** argv) {
     // --- one text-cache miss evicts one entry, not the whole cache ----------
     std::error_code ec;
     {
-        const std::filesystem::path manyPath =
-            std::filesystem::temp_directory_path() / "cnote-pdf-text-many.pdf";
+        const std::filesystem::path manyPath = scratch / "many.pdf";
         {
             const std::vector<std::uint8_t> bytes = BuildTextPdf(70);
             FILE* file = std::fopen(manyPath.string().c_str(), "wb");
@@ -546,6 +553,7 @@ int main(int argc, char** argv) {
     }
 
     std::filesystem::remove(pdfPath, ec);
+    std::filesystem::remove_all(scratch, ec);
     std::printf(g_failures == 0 ? "ALL PDF TEXT CHECKS PASSED\n" : "%d PDF TEXT CHECK(S) FAILED\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
