@@ -1680,7 +1680,7 @@ void QtDocumentController::CancelPageGesture() {
         *page, action->beforeObjects.front(), action->afterObjects.front(), true));
     // The restore does not bump the page epoch; every view must still drop
     // bounds measured from the gesture's in-place state.
-    TouchTransient();
+    TouchTransient(pageIndex);
 }
 
 void QtDocumentController::MoveSelectionBy(std::size_t pageIndex, Vec2 delta) {
@@ -1846,7 +1846,7 @@ void QtDocumentController::MoveSelectionBy(std::size_t pageIndex, Vec2 delta) {
         mutated = true;
     }
     if (mutated) {
-        TouchTransient();
+        TouchTransient(pageIndex);
     }
 }
 
@@ -1903,7 +1903,7 @@ bool QtDocumentController::CloneSelection(std::size_t pageIndex) {
     selection_[pageIndex] = std::move(clones);
     // The clones are recorded as insertions, so the commit keeps them even if
     // the pointer never moves afterwards.
-    TouchTransient();
+    TouchTransient(pageIndex);
     return true;
 }
 
@@ -1941,7 +1941,7 @@ void QtDocumentController::TransformSelection(std::size_t pageIndex, const ui::S
         }
     }
     if (!selection.Empty()) {
-        TouchTransient();
+        TouchTransient(pageIndex);
     }
 
     // One prepared affine map per sample: the scale ratios and the rotation's

@@ -17,6 +17,7 @@
 // tiles), and asserts byte-exact parity between each culled tile and an
 // unculled paint of the same region.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -43,6 +44,7 @@
 #include "shell/AppManager.h"
 #include "text/TextLayoutQt.h"
 #include "ui/CanvasController.h"
+#include "ui/CanvasWidget.h"
 #include "ui/PageDefaultsQt.h"
 #include "ui/SelectionMath.h"
 
@@ -375,14 +377,16 @@ void TestMutationInvalidation() {
     Check(controller.RecolorSelection(0xFF3366CCU), "recolor mutates the selection");
     expectChanged("recolor commit");
 
-    // Cancel restores the committed content, so the key returns to its value:
-    // the page-scoped transient component is zero again.
+    // Cancel restores the committed content in place without an epoch bump, so
+    // it must still change the key: another view may be holding mid-drag pixels.
     const std::uint64_t beforeCancel = Signature(controller, 0);
     controller.BeginPageGesture(0);
     controller.MoveSelectionBy(0, { 30.0f, 0.0f });
     Check(Signature(controller, 0) != beforeCancel, "gesture move changes the key");
     controller.CancelPageGesture();
-    Check(Signature(controller, 0) == beforeCancel, "cancelled gesture restores the key");
+    Check(Signature(controller, 0) != beforeCancel,
+        "cancelled gesture invalidates the key (the page was restored in place)");
+    before = Signature(controller, 0);
 
     // Erase and selection delete.
     controller.CommitErase({ cnote::ui::ObjectRef { 0U, cnote::ui::ObjectKind::Stroke, 0U } });
@@ -463,8 +467,101 @@ void TestMutationInvalidation() {
         "an in-place gesture on page 1 leaves page 0's key");
     Check(Signature(controller, 1) != page1Key, "the gesture page's key follows its transient generation");
     controller.CancelPageGesture();
-    Check(Signature(controller, 1) == page1Key, "cancelling restores the gesture page's key");
+    Check(Signature(controller, 1) != page1Key,
+        "cancelling invalidates the gesture page's key (restored in place)");
     Check(Signature(controller, 0) == page0Key, "cancelling leaves the other page's key");
+}
+
+// Two windows share one ProjectSession.  An in-place gesture in view A mutates
+// the page without an epoch bump; view B must not keep a mid-gesture image
+// cached after A cancels (the restore is also epoch-less).  The per-page
+// transient revision therefore lives in the session, keyed by page epoch.
+void TestTwoViewTransientIsolation() {
+    std::printf("--- PERF-031: session-owned revision across views ---\n");
+    cnote::AppManager manager;
+    cnote::qt::QtDocumentController viewA(manager);
+    viewA.NewBlankDocument();
+    cnote::qt::QtDocumentController viewB(manager);
+    viewB.AttachSession(viewA.Session());
+
+    Document& document = viewA.Session()->document;
+    Page& page = document.PageAt(0);
+    page.strokes.clear();
+    Stroke stroke;
+    stroke.style.width = 3.0f;
+    stroke.points = { { 100.0f, 100.0f }, { 200.0f, 100.0f } };
+    page.strokes.push_back(stroke);
+    document.TouchPage(0);
+
+    cnote::render::PageSurfaceCache committedCache;
+    cnote::render::EnsurePageSurface(committedCache, page, ParamsFor(viewB, 0));
+    const QImage committed = committedCache.image;
+    Check(!committed.isNull(), "view B renders the committed page");
+
+    cnote::ui::PageSelection selection;
+    selection.strokes = { 0U };
+    viewA.SelectObjects(0, selection);
+    viewA.BeginPageGesture(0);
+    viewA.MoveSelectionBy(0, { 0.0f, 150.0f });
+    Check(std::abs(viewA.DocumentRef().PageAt(0).strokes[0].points[0].y - 250.0f) < 0.01f,
+        "the gesture moved the stroke in place");
+    Check(viewB.PageTransientGeneration(0) != 0U,
+        "view B sees the in-place revision through the shared session");
+    Check(viewB.PageTransientGeneration(0) == viewA.PageTransientGeneration(0),
+        "both views read the same per-page revision");
+
+    // View B's surface entry for this page was evicted (or is at another
+    // scale) while A drags: it starts cold and caches the mid-drag pixels.
+    cnote::render::PageSurfaceCache midDragCache;
+    cnote::render::EnsurePageSurface(midDragCache, page, ParamsFor(viewB, 0));
+    const QImage midDrag = midDragCache.image;
+    Check(midDrag != committed, "a cold view renders the mid-drag page");
+
+    viewA.CancelPageGesture();
+    Check(std::abs(viewA.DocumentRef().PageAt(0).strokes[0].points[0].y - 100.0f) < 0.01f,
+        "cancel restored the stroke in place");
+    cnote::render::EnsurePageSurface(midDragCache, page, ParamsFor(viewB, 0));
+    Check(midDragCache.image == committed,
+        "view B re-renders the restored page after the cancel, not its mid-drag cache");
+
+    // The bounds cache (keyed on the session-wide counter) sees the restored
+    // geometry through view B's own controller.
+    cnote::ui::CanvasWidget canvasB(viewB);
+    canvasB.resize(1400, 1400);
+    canvasB.SetEraseBrushSize(3.0f);
+    const auto hitsStroke = [](const std::vector<cnote::ui::ObjectRef>& targets) {
+        return std::any_of(targets.begin(), targets.end(), [](const cnote::ui::ObjectRef& target) {
+            return target.kind == cnote::ui::ObjectKind::Stroke && target.objectIndex == 0U;
+        });
+    };
+    Check(hitsStroke(canvasB.EraseTargetsAt(0, { 90.0f, 100.0f }, { 160.0f, 100.0f })),
+        "view B's bounds-based erase hits the restored stroke");
+    Check(!hitsStroke(canvasB.EraseTargetsAt(0, { 90.0f, 250.0f }, { 160.0f, 250.0f })),
+        "view B's bounds-based erase misses the vacated drag position");
+
+    // An abort driven by a commit on another page: starting a text edit on
+    // page 1 aborts the page-0 drag; B must drop its mid-drag page-0 cache.
+    cnote::ui::NewPageDraft draft;
+    Check(viewA.InsertPages(1, 1, draft) == 1U, "second page inserted");
+    cnote::render::PageSurfaceCache page0BeforeAbort;
+    cnote::render::EnsurePageSurface(page0BeforeAbort, viewB.DocumentRef().PageAt(0),
+        ParamsFor(viewB, 0));
+    const QImage page0Committed = page0BeforeAbort.image;
+    viewA.SelectObjects(0, selection);
+    viewA.BeginPageGesture(0);
+    viewA.MoveSelectionBy(0, { 0.0f, 150.0f });
+    cnote::render::PageSurfaceCache page0MidAbort;
+    cnote::render::EnsurePageSurface(page0MidAbort, viewB.DocumentRef().PageAt(0),
+        ParamsFor(viewB, 0));
+    Check(page0MidAbort.image != page0Committed, "view B renders the mid-drag page before the abort");
+    static_cast<void>(viewA.AddTextObject(1, { 20.0f, 20.0f }, 18.0f, 120.0f));
+    viewA.CancelTextEdit();
+    Check(std::abs(viewA.DocumentRef().PageAt(0).strokes[0].points[0].y - 100.0f) < 0.01f,
+        "the edit on page 1 aborted the page-0 drag and restored it");
+    cnote::render::EnsurePageSurface(page0MidAbort, viewB.DocumentRef().PageAt(0),
+        ParamsFor(viewB, 0));
+    Check(page0MidAbort.image == page0Committed,
+        "view B re-renders the restored page after the edit-driven abort");
 }
 
 void TestEngineGenerationKey() {
@@ -518,6 +615,7 @@ int main(int argc, char** argv) {
     TestCullBounds();
     TestWarmSurfaceHit();
     TestMutationInvalidation();
+    TestTwoViewTransientIsolation();
     TestEngineGenerationKey();
 
     cnote::latex::Shutdown();
