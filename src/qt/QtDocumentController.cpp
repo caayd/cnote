@@ -2430,7 +2430,7 @@ bool QtDocumentController::RotatePage(std::size_t pageIndex, int quarterTurns) {
     }
     Document& document = session_->document;
     Page& page = document.PageAt(pageIndex);
-    const Page before = page;
+    Page before = page;
 
     // Text and LaTeX boxes come from layout (no stored height), so each one's
     // measured bounds centre follows the page and the box - whose size a turn
@@ -2478,8 +2478,10 @@ bool QtDocumentController::RotatePage(std::size_t pageIndex, int quarterTurns) {
     HistoryAction action {};
     action.type = HistoryActionType::ReplacePages;
     action.pageIndices = { pageIndex };
-    action.pages = { std::move(before) };
-    action.replacementPages = { page };
+    // Keep ReplacePages' two whole-page snapshots, but move the before copy
+    // into the action: a braced initializer would copy every object again.
+    action.pages.push_back(std::move(before));
+    action.replacementPages.push_back(page);
     RecordCommit(std::move(action));
     return true;
 }

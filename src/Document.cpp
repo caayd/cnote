@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstring>
 
 namespace cnote {
 
@@ -662,32 +664,60 @@ RasterImage RotateRasterQuarterTurn(const RasterImage& raster, int quarterTurns)
     rotated.scale = raster.scale;
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(rotated.stride) * static_cast<std::size_t>(rotated.height));
 
-    for (int y = 0; y < rotated.height; ++y) {
-        for (int x = 0; x < rotated.width; ++x) {
-            // Map the destination pixel back to its source: the inverse turn.
-            int sourceX = 0;
-            int sourceY = 0;
-            switch (turns) {
-            case 1:
-                sourceX = y;
-                sourceY = raster.height - 1 - x;
-                break;
-            case 2:
-                sourceX = raster.width - 1 - x;
-                sourceY = raster.height - 1 - y;
-                break;
-            default:
-                sourceX = raster.width - 1 - y;
-                sourceY = x;
-                break;
+    const auto* sourcePixels = raster.pixels.data();
+    std::uint8_t* destinationPixels = pixels.data();
+    // One BGRA pixel, copied as a 32-bit value so the compiler emits a single
+    // load/store; memcpy keeps unaligned strides and strict aliasing defined.
+    const auto copyPixel = [](const std::uint8_t* from, std::uint8_t* to) {
+        std::uint32_t pixel = 0;
+        std::memcpy(&pixel, from, sizeof(pixel));
+        std::memcpy(to, &pixel, sizeof(pixel));
+    };
+
+    if (turns == 2) {
+        // Half turn: walk each destination row against its reversed source
+        // row, which keeps both streams sequential.
+        for (int y = 0; y < rotated.height; ++y) {
+            const std::uint8_t* sourceRow = sourcePixels
+                + (static_cast<std::size_t>(raster.height - 1 - y) * static_cast<std::size_t>(raster.stride));
+            std::uint8_t* destinationRow = destinationPixels
+                + (static_cast<std::size_t>(y) * static_cast<std::size_t>(rotated.stride));
+            for (int x = 0; x < rotated.width; ++x) {
+                copyPixel(sourceRow + (static_cast<std::size_t>(raster.width - 1 - x) * 4U),
+                    destinationRow + (static_cast<std::size_t>(x) * 4U));
             }
-            const auto* source = raster.pixels.data()
-                + (static_cast<std::size_t>(sourceY) * static_cast<std::size_t>(raster.stride))
-                + (static_cast<std::size_t>(sourceX) * 4U);
-            std::uint8_t* destination = pixels.data()
-                + (static_cast<std::size_t>(y) * static_cast<std::size_t>(rotated.stride))
-                + (static_cast<std::size_t>(x) * 4U);
-            std::copy_n(source, 4U, destination);
+        }
+    } else {
+        // A quarter turn is a transpose.  Tile the destination and walk the
+        // source column (one source row per destination column) innermost:
+        // each source row is then read sequentially, while the destination
+        // rows of one tile stay inside the cache across the tile's columns.
+        constexpr int kTile = 64;
+        const bool clockwise = turns == 1;
+        const std::ptrdiff_t sourceRowStart = clockwise ? rotated.width - 1 : 0;
+        const std::ptrdiff_t sourceRowStep = clockwise ? -1 : 1;
+        const std::ptrdiff_t sourceColumnStart = clockwise ? 0 : rotated.height - 1;
+        const std::ptrdiff_t sourceColumnStep = clockwise ? 1 : -1;
+        for (int y0 = 0; y0 < rotated.height; y0 += kTile) {
+            const int yEnd = std::min(y0 + kTile, rotated.height);
+            for (int x0 = 0; x0 < rotated.width; x0 += kTile) {
+                const int xEnd = std::min(x0 + kTile, rotated.width);
+                for (int x = x0; x < xEnd; ++x) {
+                    const std::uint8_t* sourceRow = sourcePixels
+                        + ((sourceRowStart + sourceRowStep * static_cast<std::ptrdiff_t>(x))
+                            * static_cast<std::ptrdiff_t>(raster.stride));
+                    const std::uint8_t* sourcePixel = sourceRow
+                        + ((sourceColumnStart + sourceColumnStep * static_cast<std::ptrdiff_t>(y0)) * 4);
+                    std::uint8_t* destinationPixel = destinationPixels
+                        + (static_cast<std::size_t>(y0) * static_cast<std::size_t>(rotated.stride))
+                        + (static_cast<std::size_t>(x) * 4U);
+                    for (int y = y0; y < yEnd; ++y) {
+                        copyPixel(sourcePixel, destinationPixel);
+                        sourcePixel += sourceColumnStep * 4;
+                        destinationPixel += rotated.stride;
+                    }
+                }
+            }
         }
     }
     rotated.pixels = PixelBuffer(std::move(pixels));

@@ -170,6 +170,17 @@ execute_process(
 set_tests_properties(render_qt_offscreen PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=${_cnote_plugins}")
 
+# Page rotation (PERF-061): the blocked quarter-turn must stay byte-identical
+# to the old per-pixel reference across odd sizes, padded strides and a 4x A4
+# raster.  Model-only, so it needs no Qt application or runtime staging.
+add_executable(cnote_page_rotation_tests tests/PageRotationTests.cpp)
+target_compile_features(cnote_page_rotation_tests PRIVATE cxx_std_20)
+target_compile_options(cnote_page_rotation_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
+)
+target_link_libraries(cnote_page_rotation_tests PRIVATE cnote_model)
+add_test(NAME page_rotation COMMAND cnote_page_rotation_tests)
+
 # Self-contained Qt PDF-export contract test (no external fixtures).
 add_executable(cnote_pdf_export_tests
     tests/PdfExportTests.cpp
@@ -1177,6 +1188,7 @@ if(WIN32)
         cnote_portability_tests
         cnote_font_fallback_tests
         cnote_xpress_codec_tests
+        cnote_page_rotation_tests
         cnote_persistence_tests
         cnote_window_chrome_tests
         cnote_window_chrome_native_tests
