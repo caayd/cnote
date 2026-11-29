@@ -15,10 +15,10 @@
 # No install, deploy, CPack or verifier logic is duplicated here.
 #
 # Evidence scope: the same command sequence was executed locally on Windows x64
-# (MinGW 13.1, Qt 6.11.2, PDFium 148.0.7749.0) and in WSL Ubuntu 24.04; the
-# macOS DMG path and hosted-runner execution are UNVERIFIED (no macOS machine is
-# available here and no runner has been exercised).  This is a definition plus
-# locally validated commands, not a claim that CI is green.
+# (MinGW 13.1, Qt 6.11.2, PDFium 148.0.7749.0) and in WSL Ubuntu 24.04, and the
+# Windows ZIP and Linux TGZ jobs have run on the hosted windows-2022 and
+# ubuntu-24.04 runners through workflow_dispatch.  The macOS DMG path remains
+# UNVERIFIED (no macOS machine or runner is available).
 
 name: package
 
