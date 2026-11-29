@@ -95,10 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           archive=$(ls dist/*.zip)
+          # The verifier passes these paths through CMake string arguments,
+          # where a backslash path such as D:\a\_temp is an invalid escape.
+          # Hand CMake the mixed spelling (D:/...), as the PDFium steps do.
           cmake -DARTIFACT="$archive" -DPLATFORM=windows \
             -DFIXTURE=tools/fixtures/blank.cnote \
-            -DDEVELOPER_PREFIX="$QT_ROOT_DIR" \
-            -DWORK_DIR="$RUNNER_TEMP/verify" \
+            -DDEVELOPER_PREFIX="$(cygpath -m "$QT_ROOT_DIR")" \
+            -DWORK_DIR="$(cygpath -m "$RUNNER_TEMP")/verify" \
             -P tools/verify-package.cmake
 
       - name: Upload the Windows ZIP
