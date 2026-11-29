@@ -1870,6 +1870,85 @@ void ObjectGesturesUndoRedoExactly() {
     });
 }
 
+// PERF-059: a session hands out object IDs from one high-water mark, so a
+// paste's ID work is O(objects) and no ID that a history action can still
+// restore is ever reused.
+void ObjectIdsStayUniqueAcrossHistoryViewsAndLoad() {
+    cnote::SelectionClipboardData payload;
+    payload.texts.push_back(MakeText(900, u"pasted"));
+    payload.minX = 10.0f;
+    payload.minY = 20.0f;
+    payload.maxX = 130.0f;
+    payload.maxY = 60.0f;
+    const auto lastTextId = [](const cnote::Page& page) {
+        return page.texts.empty() ? std::uint64_t { 0 } : page.texts.back().id;
+    };
+
+    // One session, two views.  The loaded page's ID 7 seeds the mark before
+    // the page is cut: allocating 7 afterwards would collide with the page the
+    // cut's history can restore.
+    cnote::AppManager manager;
+    cnote::qt::QtDocumentController first(manager);
+    cnote::qt::QtDocumentController second(manager);
+    auto session = std::make_shared<cnote::ProjectSession>();
+    session->document.CurrentPage().texts.push_back(MakeText(7, u"loaded"));
+    session->document.InsertPage(1, cnote::Page {});
+    first.AttachSession(session);
+    second.AttachSession(session);
+
+    Check(first.CopyPages({ 0U }) && first.RemovePages({ 0U }), "the ID-bearing page cuts");
+    Check(first.DocumentRef().PageCount() == 1U && first.DocumentRef().PageAt(0).texts.empty(),
+        "only the empty page is left");
+    Check(first.PastePayload(0, cnote::Vec2 { 200.0f, 200.0f }, payload), "a text pastes after the cut");
+    const std::uint64_t afterCut = lastTextId(first.DocumentRef().PageAt(0));
+    Check(afterCut > 7U, "the cut page's ID is not reused");
+
+    // Undoing an object leaves its ID to the undo stack; the next allocation,
+    // from the other view, must move past it.
+    Check(second.Undo(), "the other view undoes the paste");
+    Check(second.PastePayload(0, cnote::Vec2 { 220.0f, 200.0f }, payload), "the second view pastes");
+    const std::uint64_t fromSecondView = lastTextId(second.DocumentRef().PageAt(0));
+    Check(fromSecondView > afterCut, "the shared session does not reuse the undone ID across views");
+
+    // Undo both pastes and the cut: the restored page keeps its original ID,
+    // so it cannot have collided with either paste.
+    Check(first.Undo(), "the second view's paste undoes through the first view");
+    Check(first.Undo(), "the page removal undoes");
+    Check(first.DocumentRef().PageAt(0).texts.size() == 1U
+            && first.DocumentRef().PageAt(0).texts.front().id == 7U,
+        "the cut page returns with its original ID");
+
+    // A loaded project seeds the mark from its stored IDs.
+    const std::filesystem::path dir = MakeTempDir("object-ids");
+    const std::filesystem::path target = dir / "ids.cnote";
+    cnote::Document saved = cnote::Document::CreateBlank();
+    saved.CurrentPage().texts.push_back(MakeText(42, u"loaded"));
+    Check(cnote::ProjectFile::Save(saved, target), "the ID project saves");
+    cnote::AppManager loadedManager;
+    cnote::qt::QtDocumentController loadedView(loadedManager);
+    std::string error;
+    Check(loadedView.OpenFile(target, &error), "the ID project loads: " + error);
+    Check(loadedView.PastePayload(0, cnote::Vec2 { 200.0f, 200.0f }, payload),
+        "a text pastes into the loaded project");
+    Check(lastTextId(loadedView.DocumentRef().PageAt(0)) > 42U,
+        "a loaded document's IDs seed the mark");
+
+    // A pasted page carries another session's IDs; the receiving session's
+    // mark must move above them, or a paste into that page reuses one.
+    cnote::AppManager pageManager;
+    cnote::qt::QtDocumentController source(pageManager);
+    source.AttachSession(std::make_shared<cnote::ProjectSession>());
+    source.Session()->document.CurrentPage().texts.push_back(MakeText(1, u"foreign"));
+    Check(source.CopyPages({ 0U }), "the foreign page copies");
+    cnote::qt::QtDocumentController targetView(pageManager);
+    targetView.AttachSession(std::make_shared<cnote::ProjectSession>());
+    Check(targetView.PastePages(0).has_value(), "the foreign page pastes after the blank page");
+    Check(targetView.PastePayload(1, cnote::Vec2 { 200.0f, 200.0f }, payload),
+        "a text pastes into the pasted page");
+    Check(lastTextId(targetView.DocumentRef().PageAt(1)) > 1U,
+        "a pasted page's ID raises the session mark");
+}
+
 // Paste generates new text/LaTeX ids; undo must remove the pasted objects and
 // redo must reinsert them with the same ids, not regenerate them.
 void PasteIdsSurviveUndoRedo() {
@@ -2555,6 +2634,7 @@ int main(int argc, char** argv) {
     MovePagesUndoRedoKeepsOrderAndViewedPage();
     ObjectGesturesUndoRedoExactly();
     PasteIdsSurviveUndoRedo();
+    ObjectIdsStayUniqueAcrossHistoryViewsAndLoad();
     ObjectGestureHistoryDoesNotScaleWithPageSize();
     EraseDragIsOneTransactionAcrossPages();
     SelectionIndicesFollowErasedObjects();
