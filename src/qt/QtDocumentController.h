@@ -12,6 +12,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QThreadPool>
 
 #include "cnote_ui_export.h"
 #include "Document.h"
@@ -213,6 +214,7 @@ public:
     // selected. A pdf-text-only selection is cleared, not removed.
     bool RemoveSelection() override;
     [[nodiscard]] const std::vector<PdfTextCharBox>* PdfTextCharBoxesFor(std::size_t pageIndex) const override;
+    [[nodiscard]] const std::vector<PdfTextCharBox>* PdfTextCharBoxesIfReady(std::size_t pageIndex) override;
     // Inserts `data` into `pageIndex` with the payload's bounds centered on
     // `target` (clamped to stay inside the page), selects the pasted objects and
     // records one undo step.
@@ -298,6 +300,9 @@ signals:
     // (RemoveSelection) or a paste that selects what it inserted.  The shell
     // refreshes its selection-gated actions (copy/cut) on this.
     void SelectionChanged();
+    // A background extraction started by PdfTextCharBoxesIfReady finished;
+    // a probe that saw nothing ready may now find text.
+    void PdfTextReady();
 
 private:
     // One live text/LaTeX edit.  The object is addressed by id - the same rule
@@ -457,6 +462,20 @@ private:
         // cache (which re-extracted all 64 on the next probe).
         std::uint64_t lastUse = 0;
     };
+    // What one extraction needs, resolved on the GUI thread: the worker never
+    // touches the document.
+    struct PdfTextRequest {
+        PdfTextCacheKey key;
+        std::shared_ptr<std::vector<std::uint8_t>> bytes;
+        float sourceWidth = 0.0f;
+        float sourceHeight = 0.0f;
+    };
+    [[nodiscard]] std::optional<PdfTextRequest> PdfTextRequestFor(std::size_t pageIndex) const;
+    // Extracts and orients the page's boxes; safe on any thread.
+    [[nodiscard]] static std::optional<std::vector<PdfTextCharBox>> ExtractPdfText(
+        const PdfiumBackend& backend, const PdfTextRequest& request);
+    [[nodiscard]] const std::vector<PdfTextCharBox>* CachedPdfText(const PdfTextCacheKey& key) const;
+    const std::vector<PdfTextCharBox>* StorePdfText(const PdfTextCacheKey& key, std::vector<PdfTextCharBox> boxes) const;
     mutable std::map<PdfTextCacheKey, PdfTextCacheEntry> pdfTextCache_;
     mutable std::uint64_t pdfTextCacheTick_ = 0;
     // Diagnostics for the extraction evidence: one count per PDFium text-page
@@ -464,6 +483,11 @@ private:
     mutable std::uint64_t pdfTextExtractionCount_ = 0;
     std::uint64_t savedChangeCount_ = 0;
     std::function<void(const QString&)> autoSaveErrorHandler_;
+    // Background extractions (PdfTextCharBoxesIfReady): one worker, so pages
+    // extract in request order; `pdfTextPending_` keeps a page from queueing
+    // twice.  The destructor waits for it before the backend goes.
+    std::set<PdfTextCacheKey> pdfTextPending_;
+    QThreadPool pdfTextWorker_;
 };
 
 }  // namespace cnote::qt

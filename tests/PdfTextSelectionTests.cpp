@@ -551,6 +551,29 @@ int main(int argc, char** argv) {
         Check(evictionController.PdfTextCharBoxesFor(1) != nullptr
                 && evictionController.PdfTextExtractionCount() == base + 66U,
               "the least recently used page was the one evicted");
+
+        // The hover probe never waits on PDFium: an uncached page answers
+        // "not ready", extracts once in the background, then serves the same
+        // cached boxes the blocking query returns.
+        int readySignals = 0;
+        QObject::connect(&evictionController, &cnote::qt::QtDocumentController::PdfTextReady,
+            [&readySignals]() { ++readySignals; });
+        const std::uint64_t beforeBackground = evictionController.PdfTextExtractionCount();
+        Check(evictionController.PdfTextCharBoxesIfReady(66) == nullptr, "an uncached page is not ready at once");
+        Check(evictionController.PdfTextCharBoxesIfReady(66) == nullptr
+                && evictionController.PdfTextExtractionCount() == beforeBackground + 1U,
+              "a repeated probe while extracting queues no second extraction");
+        QElapsedTimer readyTimer;
+        readyTimer.start();
+        while (readySignals == 0 && readyTimer.elapsed() < 5000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        Check(readySignals == 1, "the background extraction reports once");
+        const std::vector<cnote::PdfTextCharBox>* background = evictionController.PdfTextCharBoxesIfReady(66);
+        Check(background != nullptr && !background->empty(), "the background extraction found the page's text");
+        Check(background == evictionController.PdfTextCharBoxesFor(66)
+                && evictionController.PdfTextExtractionCount() == beforeBackground + 1U,
+              "the blocking query serves the background result without extracting again");
         std::filesystem::remove(manyPath, ec);
     }
 

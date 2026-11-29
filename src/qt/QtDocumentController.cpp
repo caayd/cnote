@@ -301,9 +301,15 @@ void ApplySaveOutcome(AppManager& manager, const std::shared_ptr<ProjectSession>
 QtDocumentController::QtDocumentController(AppManager& manager, QObject* parent)
     : QObject(parent),
       manager_(manager),
-      pdfBackend_(std::make_unique<PdfiumBackend>()) {}
+      pdfBackend_(std::make_unique<PdfiumBackend>()) {
+    pdfTextWorker_.setMaxThreadCount(1);
+}
 
 QtDocumentController::~QtDocumentController() {
+    // A running extraction uses the backend: finish it first.  Its queued
+    // result dies with this object.
+    pdfTextWorker_.clear();
+    pdfTextWorker_.waitForDone();
     manager_.UnregisterView(this);
     // Drop the provider (it references this session's document) before
     // releasing the session, then sweep: if this view was the last owner, the
@@ -1446,47 +1452,58 @@ void QtDocumentController::CaptureGestureSelection(const Page& page, const ui::P
     }
 }
 
-const std::vector<PdfTextCharBox>* QtDocumentController::PdfTextCharBoxesFor(std::size_t pageIndex) const {
+std::optional<QtDocumentController::PdfTextRequest> QtDocumentController::PdfTextRequestFor(
+    std::size_t pageIndex) const {
     const Page* page = PageAt(pageIndex);
     if (page == nullptr || pdfBackend_ == nullptr) {
-        return nullptr;
+        return std::nullopt;
     }
     const Document::PdfSource* pdfSource = DocumentRef().PdfSourceAtIndex(page->sourcePdfSourceIndex);
     if (pdfSource == nullptr || page->sourcePdfPageIndex < 0
         || !pdfSource->pdfData || pdfSource->pdfData->empty()) {
-        return nullptr;
+        return std::nullopt;
     }
-    const PdfTextCacheKey key {
+    const int quarterTurns = static_cast<int>(std::lround(page->rotationDegrees / 90.0f)) & 3;
+    // Boxes come back in source-page space; the page already swapped its
+    // frame, so the source dims are the swapped-back page dims.
+    return PdfTextRequest {
+        PdfTextCacheKey { pdfSource->pdfData, static_cast<std::size_t>(page->sourcePdfPageIndex), quarterTurns },
         pdfSource->pdfData,
-        static_cast<std::size_t>(page->sourcePdfPageIndex),
-        static_cast<int>(std::lround(page->rotationDegrees / 90.0f)) & 3,
+        (quarterTurns % 2 != 0) ? page->height : page->width,
+        (quarterTurns % 2 != 0) ? page->width : page->height,
     };
-    if (const auto cached = pdfTextCache_.find(key); cached != pdfTextCache_.end()) {
-        cached->second.lastUse = ++pdfTextCacheTick_;
-        return &cached->second.boxes;
+}
+
+std::optional<std::vector<PdfTextCharBox>> QtDocumentController::ExtractPdfText(
+    const PdfiumBackend& backend, const PdfTextRequest& request) {
+    std::optional<std::vector<PdfTextCharBox>> boxes = backend.ExtractTextCharBoxes(request.bytes, request.key.sourcePage);
+    if (!boxes.has_value() || request.key.quarterTurns == 0) {
+        return boxes;
     }
-    ++pdfTextExtractionCount_;
-    std::optional<std::vector<PdfTextCharBox>> extracted = pdfBackend_->ExtractTextCharBoxes(
-        pdfSource->pdfData, static_cast<std::size_t>(page->sourcePdfPageIndex));
-    if (!extracted.has_value()) {
+    for (PdfTextCharBox& box : *boxes) {
+        const Vec2 tl = RotatePointQuarterTurn(
+            { box.left, box.top }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
+        const Vec2 br = RotatePointQuarterTurn(
+            { box.right, box.bottom }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
+        box.left = std::min(tl.x, br.x);
+        box.right = std::max(tl.x, br.x);
+        box.top = std::min(tl.y, br.y);
+        box.bottom = std::max(tl.y, br.y);
+    }
+    return boxes;
+}
+
+const std::vector<PdfTextCharBox>* QtDocumentController::CachedPdfText(const PdfTextCacheKey& key) const {
+    const auto cached = pdfTextCache_.find(key);
+    if (cached == pdfTextCache_.end()) {
         return nullptr;
     }
-    // Extraction output moves straight into the cache instead of being copied.
-    std::vector<PdfTextCharBox> boxes = std::move(*extracted);
-    if (key.quarterTurns != 0) {
-        // Boxes come back in source-page space; the page already swapped its
-        // frame, so the source dims are the swapped-back page dims.
-        const float sourceWidth = (key.quarterTurns % 2 != 0) ? page->height : page->width;
-        const float sourceHeight = (key.quarterTurns % 2 != 0) ? page->width : page->height;
-        for (PdfTextCharBox& box : boxes) {
-            const Vec2 tl = RotatePointQuarterTurn({ box.left, box.top }, sourceWidth, sourceHeight, key.quarterTurns);
-            const Vec2 br = RotatePointQuarterTurn({ box.right, box.bottom }, sourceWidth, sourceHeight, key.quarterTurns);
-            box.left = std::min(tl.x, br.x);
-            box.right = std::max(tl.x, br.x);
-            box.top = std::min(tl.y, br.y);
-            box.bottom = std::max(tl.y, br.y);
-        }
-    }
+    cached->second.lastUse = ++pdfTextCacheTick_;
+    return &cached->second.boxes;
+}
+
+const std::vector<PdfTextCharBox>* QtDocumentController::StorePdfText(
+    const PdfTextCacheKey& key, std::vector<PdfTextCharBox> boxes) const {
     // Extraction reads the whole PDF text page (PDFium text-page walk), so
     // hit-testing without this cache cost ~10 ms per probe.
     if (pdfTextCache_.size() >= kPdfTextCacheCapacity) {
@@ -1496,8 +1513,57 @@ const std::vector<PdfTextCharBox>* QtDocumentController::PdfTextCharBoxesFor(std
             pdfTextCache_.erase(leastRecent);
         }
     }
+    // Extraction output moves straight into the cache instead of being copied.
     const auto inserted = pdfTextCache_.emplace(key, PdfTextCacheEntry { std::move(boxes), ++pdfTextCacheTick_ });
     return &inserted.first->second.boxes;
+}
+
+const std::vector<PdfTextCharBox>* QtDocumentController::PdfTextCharBoxesFor(std::size_t pageIndex) const {
+    const std::optional<PdfTextRequest> request = PdfTextRequestFor(pageIndex);
+    if (!request.has_value()) {
+        return nullptr;
+    }
+    if (const std::vector<PdfTextCharBox>* cached = CachedPdfText(request->key); cached != nullptr) {
+        return cached;
+    }
+    ++pdfTextExtractionCount_;
+    std::optional<std::vector<PdfTextCharBox>> extracted = ExtractPdfText(*pdfBackend_, *request);
+    if (!extracted.has_value()) {
+        return nullptr;
+    }
+    return StorePdfText(request->key, std::move(*extracted));
+}
+
+const std::vector<PdfTextCharBox>* QtDocumentController::PdfTextCharBoxesIfReady(std::size_t pageIndex) {
+    std::optional<PdfTextRequest> request = PdfTextRequestFor(pageIndex);
+    if (!request.has_value()) {
+        return nullptr;
+    }
+    if (const std::vector<PdfTextCharBox>* cached = CachedPdfText(request->key); cached != nullptr) {
+        return cached;
+    }
+    if (!pdfTextPending_.insert(request->key).second) {
+        return nullptr;
+    }
+    ++pdfTextExtractionCount_;
+    // The task owns the source bytes; the backend outlives it (the destructor
+    // waits for the pool).  PDFium calls serialize inside the backend.
+    const PdfiumBackend* backend = pdfBackend_.get();
+    pdfTextWorker_.start([this, backend, request = std::move(*request)]() {
+        std::optional<std::vector<PdfTextCharBox>> extracted = ExtractPdfText(*backend, request);
+        QMetaObject::invokeMethod(this,
+            [this, key = request.key, extracted = std::move(extracted)]() mutable {
+                pdfTextPending_.erase(key);
+                if (CachedPdfText(key) == nullptr) {
+                    // A page PDFium cannot read has no selectable text; caching
+                    // that stops the hover probe from queueing it again.
+                    StorePdfText(key, extracted.has_value() ? std::move(*extracted) : std::vector<PdfTextCharBox> {});
+                }
+                emit PdfTextReady();
+            },
+            Qt::QueuedConnection);
+    });
+    return nullptr;
 }
 
 bool QtDocumentController::HasSelectedPdfText() const {

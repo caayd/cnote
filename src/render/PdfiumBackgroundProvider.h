@@ -57,8 +57,9 @@ public:
     // of that page at `rasterScale`.  The backend serializes PDFium itself.
     [[nodiscard]] std::unique_ptr<PdfBackgroundProvider> ThreadSource(
         std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale) const override;
-    // Takes the rasters a ThreadSource rendered into the canvas cache, so the
-    // GUI's later patches crop the same pixels the worker's tiles used.
+    // Takes the rasters a ThreadSource rendered into this provider's canvas and
+    // thumbnail caches, so the GUI's later patches crop the same pixels the
+    // worker's tiles used, and a recomposed thumbnail reuses its background.
     void AdoptRendered(PdfBackgroundProvider& threadSource) override;
 
     // Drops every cached page, including the negative cache.

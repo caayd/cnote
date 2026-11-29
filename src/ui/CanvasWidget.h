@@ -101,6 +101,9 @@ public:
 
     // --- document changes -------------------------------------------------
     void NotifyDocumentChanged();
+    // The controller finished extracting a page's PDF text in the background:
+    // the hover cursor re-probes (an I-beam may now apply).
+    void NotifyPdfTextReady();
     void SetPdfBackgroundProvider(render::PdfBackgroundProvider* provider);
 
     // --- background rendering --------------------------------------------
@@ -665,6 +668,9 @@ private:
     // PDF-text hover at `lastPointerPosition_`, then applies it.  The single
     // entry point keeps the hover flag from desynchronising from the tool.
     void RefreshCursor();
+    // PageWithPdfTextAt, optionally without waiting for a page whose text is
+    // still being extracted (the hover cursor).
+    [[nodiscard]] std::optional<std::size_t> ProbePdfText(const QPointF& logical, bool waitForText) const;
     [[nodiscard]] QCursor BuildDrawCursor() const;
     [[nodiscard]] QCursor BuildEraserCursor() const;
 

@@ -20,6 +20,7 @@
 #include "Document.h"
 #include "render/PageRenderer.h"
 #include "render/PdfBackgroundProvider.h"
+#include "ui/PageRenderQueue.h"
 #include "ui/ChromeAssetsQt.h"
 #include "ui/ChromeStyleQt.h"
 
@@ -390,6 +391,12 @@ void SidebarWidget::InvalidateThumbnails() {
     pendingThumbnailPages_.clear();
     if (thumbnailTimer_ != nullptr) {
         thumbnailTimer_->stop();
+    }
+    // Jobs in flight compose a page of the previous list; their results no
+    // longer match `thumbnailJobs_` and are dropped.
+    thumbnailJobs_.clear();
+    if (renderQueue_ != nullptr) {
+        static_cast<void>(renderQueue_->CancelIf([](const PageRenderJob&) { return true; }));
     }
 }
 
@@ -932,58 +939,10 @@ bool SidebarWidget::RenderThumbnail(std::size_t index, int width, int height) {
     const std::uint64_t renderingEpoch = document_->PageEpoch(index);
     const std::uint64_t renderingTransientGeneration = TransientGeneration();
 
-    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    QImage image = RenderPageThumbnail(page, QSize(width, height), pdfBackground_);
     if (image.isNull()) {
         return false;
     }
-    image.fill(Qt::white);
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-
-    const qreal scaleX = static_cast<qreal>(width) / std::max(1.0f, page.width);
-    const qreal scaleY = static_cast<qreal>(height) / std::max(1.0f, page.height);
-    const float scale = static_cast<float>(std::min(scaleX, scaleY));
-    const QRectF destination(0.0, 0.0, static_cast<qreal>(width), static_cast<qreal>(height));
-
-    bool drewBackground = false;
-    if (pdfBackground_ != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
-        const QImage background = pdfBackground_->PageBackground(
-            page.sourcePdfSourceIndex, page.sourcePdfPageIndex, scale, render::PdfBackgroundUse::Thumbnail);
-        if (!background.isNull()) {
-            // The provider renders source orientation; page rotation applies
-            // about the thumbnail centre.
-            painter.save();
-            painter.translate(destination.center());
-            painter.rotate(static_cast<qreal>(page.rotationDegrees));
-            painter.drawImage(QRectF(
-                    -static_cast<qreal>(background.width()) * 0.5,
-                    -static_cast<qreal>(background.height()) * 0.5,
-                    static_cast<qreal>(background.width()),
-                    static_cast<qreal>(background.height())),
-                background);
-            painter.restore();
-            drewBackground = true;
-        }
-    }
-    if (!drewBackground && !page.raster.pixels.empty() && page.raster.width > 0 && page.raster.height > 0) {
-        const QImage view = render::WrapBgraImage(page.raster.pixels.data(), page.raster.width, page.raster.height, page.raster.stride);
-        painter.drawImage(destination, view);
-    }
-
-    render::PageRenderParams params;
-    params.scale = scale;
-    params.devicePixelRatio = 1.0f;
-    for (const PageImage& pageImage : page.images) {
-        render::PaintImage(painter, pageImage, params, 1.0f);
-    }
-    // The reference thumbnail cache paints images and strokes only; text and
-    // LaTeX are intentionally absent (App.cpp:4388-4437).
-    for (const Stroke& stroke : page.strokes) {
-        render::PaintStrokePreview(painter, stroke, params, 1.0f);
-    }
-    painter.end();
-
     // A nested event loop inside a background provider could have replaced
     // the document or committed the page; never cache a mixed render.
     if (document_ != renderingDocument || pdfBackground_ != renderingBackground
@@ -992,12 +951,16 @@ bool SidebarWidget::RenderThumbnail(std::size_t index, int width, int height) {
         || TransientGeneration() != renderingTransientGeneration) {
         return false;
     }
+    StoreThumbnail(index, std::move(image), ThumbnailInputFingerprint(page, pdfBackground_));
+    return true;
+}
 
+void SidebarWidget::StoreThumbnail(std::size_t index, QImage image, std::uint64_t fingerprint) {
     const ThumbnailKey key {
         document_,
-        ThumbnailInputFingerprint(page, pdfBackground_),
-        width,
-        height,
+        fingerprint,
+        image.width(),
+        image.height(),
     };
     const std::size_t bytes = static_cast<std::size_t>(image.sizeInBytes());
     Thumbnail& entry = thumbnails_[index];
@@ -1007,12 +970,104 @@ bool SidebarWidget::RenderThumbnail(std::size_t index, int width, int height) {
     entry.image = std::move(image);
     entry.key = key;
     entry.sourceEpoch = document_->PageEpoch(index);
-    entry.sourceTransientGeneration = renderingTransientGeneration;
+    entry.sourceTransientGeneration = TransientGeneration();
     entry.lastUse = ++thumbnailUseClock_;
     thumbnailCacheBytes_ += bytes;
     ++thumbnailRenderCount_;
     TrimThumbnailCache();
+}
+
+void SidebarWidget::SetBackgroundRendering(bool enabled) {
+    if (enabled == (renderQueue_ != nullptr)) {
+        return;
+    }
+    thumbnailJobs_.clear();
+    if (!enabled) {
+        // Joins the worker; its posted wake-ups find no queue and return.
+        renderQueue_.reset();
+        update();
+        return;
+    }
+    renderQueue_ = std::make_unique<PageRenderQueue>([this]() {
+        QMetaObject::invokeMethod(this, [this]() { ApplyThumbnailResults(); }, Qt::QueuedConnection);
+    });
+}
+
+void SidebarWidget::FinishPendingThumbnails() {
+    if (renderQueue_ == nullptr) {
+        return;
+    }
+    // Misses the last paint collected are queued by the zero-timer; queue
+    // them now instead of waiting for the event loop.
+    if (!pendingThumbnailPages_.empty()) {
+        thumbnailTimer_->stop();
+        RenderVisibleThumbnails();
+    }
+    renderQueue_->WaitIdle();
+    ApplyThumbnailResults();
+}
+
+bool SidebarWidget::QueueThumbnail(std::size_t index, int width, int height) {
+    const Page& page = document_->PageAt(index);
+    const QSize size(width, height);
+    PageRenderJob job;
+    job.kind = PageRenderKind::Thumbnail;
+    job.pageIndex = index;
+    job.pageEpoch = document_->PageEpoch(index);
+    // What the thumbnail depicts: a commit or gesture elsewhere on the page
+    // (text, another page) leaves the result valid.
+    job.signature = ThumbnailInputFingerprint(page, pdfBackground_);
+    job.thumbnailSize = size;
+    if (pdfBackground_ != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
+        job.pdf = pdfBackground_->ThreadSource(
+            page.sourcePdfSourceIndex, page.sourcePdfPageIndex, PageThumbnailScale(page, size));
+        if (job.pdf == nullptr) {
+            return false;
+        }
+        job.pdfOwner = pdfBackground_;
+    }
+    // Pixel buffers are shared and immutable; the copy is strokes and objects.
+    job.page = std::make_shared<const Page>(page);
+    thumbnailJobs_[index] = renderQueue_->Enqueue(std::move(job));
     return true;
+}
+
+void SidebarWidget::ApplyThumbnailResults() {
+    if (renderQueue_ == nullptr) {
+        return;
+    }
+    QRect dirty;
+    for (PageRenderResult& result : renderQueue_->TakeResults()) {
+        PageRenderJob& job = result.job;
+        const auto queued = thumbnailJobs_.find(job.pageIndex);
+        if (queued == thumbnailJobs_.end() || queued->second != job.id) {
+            continue;  // invalidated or superseded
+        }
+        thumbnailJobs_.erase(queued);
+        if (job.pdf != nullptr && job.pdfOwner == pdfBackground_ && pdfBackground_ != nullptr) {
+            pdfBackground_->AdoptRendered(*job.pdf);
+        }
+        const std::optional<QRect> item = PageItemRect(job.pageIndex);
+        if (!item.has_value()) {
+            continue;
+        }
+        // The depicted content moved on while the worker composed it: the
+        // repaint finds no thumbnail and queues the page again.  A failed
+        // composition of the current page stays a placeholder, as on the GUI
+        // path.
+        const QSize current(item->width(), item->height() - static_cast<int>(Metrics().labelHeight));
+        const std::uint64_t fingerprint = ThumbnailInputFingerprint(document_->PageAt(job.pageIndex), pdfBackground_);
+        if (fingerprint == job.signature && current == job.thumbnailSize) {
+            if (result.surface.isNull()) {
+                continue;
+            }
+            StoreThumbnail(job.pageIndex, std::move(result.surface), fingerprint);
+        }
+        dirty = dirty.isNull() ? *item : dirty.united(*item);
+    }
+    if (!dirty.isNull()) {
+        update(dirty);
+    }
 }
 
 void SidebarWidget::TrimThumbnailCache() {
@@ -1057,23 +1112,45 @@ void SidebarWidget::RenderVisibleThumbnails() {
     }
     const QRect content = ContentRect();
     const int labelHeight = static_cast<int>(Metrics().labelHeight);
-    QRect dirty;
-    // One composed page per tick: a PDF page render can take tens of
-    // milliseconds, and returning to the event loop between pages lets paint
-    // and input run.  Stale/off-screen queue entries are dropped for free.
-    while (!pendingThumbnailPages_.empty()) {
-        const std::size_t index = pendingThumbnailPages_.front();
-        pendingThumbnailPages_.erase(pendingThumbnailPages_.begin());
+    const auto visibleItem = [this, &content](std::size_t index) -> std::optional<QRect> {
         if (index >= PageCount()) {
-            continue;
+            return std::nullopt;
         }
         const std::optional<QRect> item = PageItemRect(index);
         if (!item.has_value() || item->bottom() < content.top() || item->top() > content.bottom()) {
+            return std::nullopt;
+        }
+        return item;
+    };
+    if (renderQueue_ != nullptr) {
+        // Pages scrolled out of view before the worker reached them.
+        for (const PageRenderJob& job : renderQueue_->CancelIf(
+                 [&visibleItem](const PageRenderJob& job) { return !visibleItem(job.pageIndex).has_value(); })) {
+            if (const auto queued = thumbnailJobs_.find(job.pageIndex);
+                queued != thumbnailJobs_.end() && queued->second == job.id) {
+                thumbnailJobs_.erase(queued);
+            }
+        }
+    }
+    QRect dirty;
+    // On the GUI thread, one composed page per tick: a PDF page render can
+    // take tens of milliseconds, and returning to the event loop between
+    // pages lets paint and input run.  The worker takes every visible miss at
+    // once.  Stale/off-screen queue entries are dropped for free.
+    while (!pendingThumbnailPages_.empty()) {
+        const std::size_t index = pendingThumbnailPages_.front();
+        pendingThumbnailPages_.erase(pendingThumbnailPages_.begin());
+        const std::optional<QRect> item = visibleItem(index);
+        if (!item.has_value()) {
             continue;
         }
         const int width = item->width();
         const int height = item->height() - labelHeight;
         if (width <= 0 || height <= 0 || ThumbnailAt(index, width, height) != nullptr) {
+            continue;
+        }
+        if (renderQueue_ != nullptr
+            && (thumbnailJobs_.find(index) != thumbnailJobs_.end() || QueueThumbnail(index, width, height))) {
             continue;
         }
         if (RenderThumbnail(index, width, height)) {

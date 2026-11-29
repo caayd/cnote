@@ -1260,6 +1260,8 @@ void CanvasWidget::ApplyRenderResults() {
             ++surfaceRenders_;
             break;
         }
+        case PageRenderKind::Thumbnail:
+            break;  // sidebar jobs; the canvas never queues them
         }
         dirty += view.rect.toAlignedRect().intersected(rect());
     }
@@ -4486,6 +4488,10 @@ std::optional<std::pair<std::size_t, std::size_t>> CanvasWidget::HitTestLatex(co
 }
 
 std::optional<std::size_t> CanvasWidget::PageWithPdfTextAt(const QPointF& logical) const {
+    return ProbePdfText(logical, true);
+}
+
+std::optional<std::size_t> CanvasWidget::ProbePdfText(const QPointF& logical, bool waitForText) const {
     // App::CursorHitsPdfText (Selection.cpp:680-710): the page under the cursor
     // counts only when one of its PDF character boxes contains the point.
     const std::optional<CanvasPageView> view = HitTestPageView(logical);
@@ -4493,7 +4499,11 @@ std::optional<std::size_t> CanvasWidget::PageWithPdfTextAt(const QPointF& logica
         pdfTextProbe_.valid = false;
         return std::nullopt;
     }
-    const std::vector<PdfTextCharBox>* boxes = controller_.PdfTextCharBoxesFor(view->pageIndex);
+    // A press waits for the page's text; the hover cursor takes what is
+    // extracted and lets the rest extract in the background (NotifyPdfTextReady).
+    const std::vector<PdfTextCharBox>* boxes = waitForText
+        ? controller_.PdfTextCharBoxesFor(view->pageIndex)
+        : controller_.PdfTextCharBoxesIfReady(view->pageIndex);
     const Vec2 pagePoint = ScreenToPage(*view, logical, false);
     const std::uint64_t pageEpoch = controller_.DocumentRef().PageEpoch(view->pageIndex);
     if (pdfTextProbe_.valid
@@ -5248,6 +5258,12 @@ void CanvasWidget::ApplyCursor() {
     setCursor(drawCursor_.has_value() ? *drawCursor_ : QCursor(Qt::CrossCursor));
 }
 
+void CanvasWidget::NotifyPdfTextReady() {
+    if (underMouse()) {
+        RefreshCursor();
+    }
+}
+
 void CanvasWidget::RefreshCursor() {
     const InteractionKind interaction = ActiveInteraction();
     const bool selectTool = tool_ == Tool::Move || tool_ == Tool::Select;
@@ -5260,14 +5276,14 @@ void CanvasWidget::RefreshCursor() {
     } else if (interaction != InteractionKind::None || !selectTool) {
         // Any other live drag keeps its tool's cursor.
         cursorKind_ = InteractionRouter::CursorForTool(tool_);
-    } else if (tool_ == Tool::Move && PageWithPdfTextAt(lastPointerPosition_).has_value()) {
+    } else if (tool_ == Tool::Move && ProbePdfText(lastPointerPosition_, false).has_value()) {
         // MessageLoop.cpp:665-680: an I-beam over PDF text.  A Move-tool press
         // there selects text before it probes the selection handles.
         cursorKind_ = CursorKind::Text;
     } else if (const std::optional<TransformRequest> handle = HitTestSelectionHandle(lastPointerPosition_);
                handle.has_value()) {
         cursorKind_ = InteractionRouter::CursorForHandle(handle->handle, false);
-    } else if (PageWithPdfTextAt(lastPointerPosition_).has_value()) {
+    } else if (ProbePdfText(lastPointerPosition_, false).has_value()) {
         cursorKind_ = CursorKind::Text;
     } else {
         cursorKind_ = InteractionRouter::CursorForTool(tool_);

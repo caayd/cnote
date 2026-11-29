@@ -28,7 +28,17 @@ enum class PageRenderKind : std::uint8_t {
     Surface,
     // A tiled page's reduced full-page raster (zoom snapshot and underlay).
     Backdrop,
+    // A sidebar thumbnail (RenderPageThumbnail) of `thumbnailSize`.
+    Thumbnail,
 };
+
+// The sidebar's thumbnail of `page`: white paper, PDF/raster background,
+// images and strokes; text and LaTeX are deliberately absent.  Thread-safe for
+// a page copy and a provider the caller owns.
+[[nodiscard]] CNOTE_UI_EXPORT QImage RenderPageThumbnail(
+    const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground);
+// The raster scale RenderPageThumbnail renders the page at.
+[[nodiscard]] CNOTE_UI_EXPORT float PageThumbnailScale(const Page& page, QSize size);
 
 // One raster job for the render worker.  Everything the render reads is owned
 // by the job: a copy of the page taken on the GUI thread, a copy of its object
@@ -42,10 +52,12 @@ struct PageRenderJob {
     std::size_t pageIndex = 0;
     std::uint64_t pageEpoch = 0;
     // The page-surface signature the result belongs to: a result whose entry
-    // has moved on (an edit, a setting) is dropped when it arrives.
+    // has moved on (an edit, a setting) is dropped when it arrives.  For a
+    // thumbnail, the session's transient generation.
     std::uint64_t signature = 0;
     float scale = 0.0f;
     float devicePixelRatio = 1.0f;
+    QSize thumbnailSize;
     // Tiles: device rects of the full-page raster.  `pdfRegion` is the one
     // PDF background region every tile of the job crops from.
     std::vector<QRect> tiles;
@@ -64,7 +76,7 @@ struct PageRenderResult {
     PageRenderJob job;
     // Tiles: one image per job.tiles entry (null when the render failed).
     std::vector<QImage> tiles;
-    // Surface and Backdrop.
+    // Surface, Backdrop and Thumbnail.
     QImage surface;
 };
 

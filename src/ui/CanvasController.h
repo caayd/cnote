@@ -173,6 +173,10 @@ public:
     // controller caches per source). Empty/nullptr when the page has no PDF
     // text.
     [[nodiscard]] virtual const std::vector<PdfTextCharBox>* PdfTextCharBoxesFor(std::size_t pageIndex) const = 0;
+    // The same boxes when already extracted; otherwise nullptr, and the
+    // extraction runs in the background (hover probes must not wait on
+    // PDFium while it renders).
+    [[nodiscard]] virtual const std::vector<PdfTextCharBox>* PdfTextCharBoxesIfReady(std::size_t pageIndex) = 0;
     // Removes every selected object as one undo step and clears the selection
     // (the Delete key path); false when nothing was selected. A pdf-text-only
     // selection is cleared, not removed.
