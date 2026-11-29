@@ -511,22 +511,29 @@ std::optional<SvgIcon> LoadSvgIcon(const QString& path) {
 }
 
 struct IconCacheKey {
-    QString path;
+    // The requested file name, not the resolved path: resolving the resource
+    // path probes the resource bundle and several filesystem roots, which a
+    // cached lookup must not repeat (PERF-046).
+    QString fileName;
     int width = 0;
     int height = 0;
     std::uint32_t rgba = 0;
     int dprMilli = 1000;
 
     [[nodiscard]] bool operator==(const IconCacheKey& other) const noexcept {
-        return path == other.path && width == other.width && height == other.height
+        return fileName == other.fileName && width == other.width && height == other.height
             && rgba == other.rgba && dprMilli == other.dprMilli;
     }
 };
 
 std::size_t HashIconCacheKey(const IconCacheKey& key) {
-    return qHash(key.path) ^ static_cast<std::size_t>(key.width * 131) ^ static_cast<std::size_t>(key.height * 17)
+    return qHash(key.fileName) ^ static_cast<std::size_t>(key.width * 131) ^ static_cast<std::size_t>(key.height * 17)
         ^ static_cast<std::size_t>(key.rgba) ^ static_cast<std::size_t>(key.dprMilli);
 }
+
+// Cache diagnostics (ChromeIconPathResolutionCount): a cache hit must resolve
+// no path.
+std::uint64_t g_chromeIconPathResolutionCount = 0;
 
 }  // namespace
 
@@ -565,6 +572,7 @@ QString ChromeAssetsRoot() {
 }
 
 QString ChromeIconPath(const QString& fileName) {
+    ++g_chromeIconPathResolutionCount;
     EnsureChromeResources();
     const QString resourcePath = QStringLiteral(":/cnote/icons/") + fileName;
     if (QFileInfo::exists(resourcePath)) {
@@ -573,15 +581,22 @@ QString ChromeIconPath(const QString& fileName) {
     return ChromeAssetsRoot() + QStringLiteral("/icons/") + fileName;
 }
 
+std::uint64_t ChromeIconPathResolutionCount() noexcept {
+    return g_chromeIconPathResolutionCount;
+}
+
+void ResetChromeIconPathResolutionCount() noexcept {
+    g_chromeIconPathResolutionCount = 0;
+}
+
 QPixmap ChromeIconPixmap(const QString& fileName, const QSize& size, const QColor& color, qreal devicePixelRatio) {
     if (size.width() <= 0 || size.height() <= 0 || !color.isValid()) {
         return {};
     }
 
-    const QString path = ChromeIconPath(fileName);
     const qreal dpr = devicePixelRatio > 0.0 ? devicePixelRatio : 1.0;
     const IconCacheKey key {
-        path,
+        fileName,
         size.width(),
         size.height(),
         color.rgba(),
@@ -594,6 +609,7 @@ QPixmap ChromeIconPixmap(const QString& fileName, const QSize& size, const QColo
         return existing.value();
     }
 
+    const QString path = ChromeIconPath(fileName);
     const std::optional<SvgIcon> icon = LoadSvgIcon(path);
     if (!icon.has_value() || !icon->loaded || icon->viewBoxWidth <= 0.0 || icon->viewBoxHeight <= 0.0) {
         return {};

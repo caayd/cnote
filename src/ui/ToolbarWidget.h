@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
 
 #include <QElapsedTimer>
+#include <QFont>
 #include <QPointF>
 #include <QRectF>
 #include <QString>
@@ -153,10 +155,12 @@ public:
     // use raw client positions.  The shell's WM_NCHITTEST and the widget's own
     // mouse routing must agree on where the controls are.
     [[nodiscard]] ToolbarControl ControlAtHostPosition(const QPointF& hostPosition) const;
-    // Hover state driven from the native hit test, which also sees the moves
+    // Hover state driven by the native hit test, which also sees the moves
     // Windows routes as non-client (the band's caption strip) and therefore
-    // never reaches the widget's own mouse handlers.
-    void UpdateHoverAtHostPosition(const QPointF& hostPosition);
+    // never reaches the widget's own mouse handlers.  The caller resolves the
+    // control once with ControlAtHostPosition and shares that result with the
+    // native hit code.
+    void SetHoveredControl(ToolbarControl control);
     // Pressed state of the in-client caption buttons.  The Windows shell's hit
     // test answers HT*BUTTON for the cluster, so the press cycle runs in the
     // non-client space and arrives as WM_NCLBUTTONDOWN/UP (wParam = the HT
@@ -296,6 +300,33 @@ protected:
     bool event(QEvent* event) override;
 
 private:
+    // The control layout and the text-measured title layout, cached together.
+    // Native hit testing asks for a rect on every mouse message, and the title
+    // and zoom rects require font text measurement; rebuilding both per control
+    // (and again per hover/code pass) dominated a hit test.  The cache key is
+    // every input that changes a rect: widget size, DPR, font, title/zoom text,
+    // maximized state, native frame inset, and the palette/tool counts
+    // BuildToolbarLayout receives.  Auto-hide and reveal state move the widget
+    // in host space but do not change its local rects.
+    struct LayoutCache {
+        QSize size {};
+        qreal devicePixelRatio = 0.0;
+        QFont font {};
+        QString title {};
+        QString zoomLabel {};
+        bool maximized = false;
+        qreal frameThicknessX = 0.0;
+        std::size_t paletteSize = 0;
+        int activeTool = 0;
+        appui::qt::ToolbarLayout layout {};
+        appui::qt::ToolbarTitleLayout titleLayout {};
+    };
+    [[nodiscard]] const LayoutCache& CachedLayout() const;
+    [[nodiscard]] static QRectF ControlRectIn(const LayoutCache& cache, ToolbarControl control);
+    // Repaints only the rects whose hover/pressed fill changed, instead of the
+    // whole band (the fills are the only pixels those states affect).
+    void UpdateControlRepaint(ToolbarControl control);
+
     void UpdateToolbarGeometry();
     void PaintBand(QPainter& painter);
     // The only writer of the reveal state: starts (or snaps) the transition to
@@ -348,6 +379,7 @@ private:
     ToolbarControl hovered_ = ToolbarControl::None;
     ToolbarControl pressed_ = ToolbarControl::None;
     InlineEdit zoomEdit_ {};
+    mutable std::optional<LayoutCache> layoutCache_ {};
 
     struct RevealState {
         RevealPhase phase = RevealPhase::Shown;
@@ -377,5 +409,14 @@ private:
     friend class PaletteMenuPopup;
     friend class PaletteWheelOverlay;
 };
+
+// Process-wide diagnostic counters for the chrome regression tests.  A layout
+// build is one cache miss in CachedLayout(); hover and hit tests must reuse the
+// cache.  A hit is one in-band ControlAt() point resolution; the Windows
+// hit-test message must resolve the cursor exactly once.
+[[nodiscard]] std::uint64_t ToolbarLayoutBuildCount() noexcept;
+void ResetToolbarLayoutBuildCount() noexcept;
+[[nodiscard]] std::uint64_t ToolbarHitTestCount() noexcept;
+void ResetToolbarHitTestCount() noexcept;
 
 }  // namespace cnote::ui
