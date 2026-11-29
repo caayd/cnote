@@ -50,13 +50,16 @@ struct BuiltDocument {
     TextOffsetMap map;
 };
 
+// Every cache and counter in this file is per thread: the canvas' render
+// worker lays out and draws page text while the GUI thread measures and edits
+// it, and the cached QTextDocuments are not shareable between threads.
 std::uint64_t& DocumentBuilds() {
-    static std::uint64_t builds = 0;
+    thread_local std::uint64_t builds = 0;
     return builds;
 }
 
 std::uint64_t& SignatureCalls() {
-    static std::uint64_t calls = 0;
+    thread_local std::uint64_t calls = 0;
     return calls;
 }
 
@@ -136,7 +139,7 @@ struct WidthEntry {
 };
 
 std::deque<WidthEntry>& WidthCache() {
-    static std::deque<WidthEntry> cache;
+    thread_local std::deque<WidthEntry> cache;
     return cache;
 }
 
@@ -204,12 +207,12 @@ struct LayoutCacheState {
 };
 
 LayoutCacheState& LayoutCache() {
-    static LayoutCacheState cache;
+    thread_local LayoutCacheState cache;
     return cache;
 }
 
 std::uint64_t& LayoutMisses() {
-    static std::uint64_t misses = 0;
+    thread_local std::uint64_t misses = 0;
     return misses;
 }
 
@@ -314,7 +317,7 @@ struct DrawCacheState {
 };
 
 DrawCacheState& DrawCache() {
-    static DrawCacheState cache;
+    thread_local DrawCacheState cache;
     return cache;
 }
 

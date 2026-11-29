@@ -20,6 +20,7 @@
 #include <qpa/qwindowsysteminterface.h>
 
 #include "Unicode.h"
+#include "ui/CanvasWidget.h"
 #include "ui/PointerPositionQt.h"
 
 namespace cnote::shell {
@@ -354,6 +355,17 @@ void SetScreenScale(qreal factor) {
 }
 
 QImage GrabComposite(QWidget& window) {
+    // A capture shows the finished frame: a first grab paints (queueing the
+    // rasters the frame still needs on the canvas' render worker), the renders
+    // finish, and the captured grab paints them.
+    const QList<ui::CanvasWidget*> canvases = window.findChildren<ui::CanvasWidget*>();
+    if (std::any_of(canvases.begin(), canvases.end(),
+            [](const ui::CanvasWidget* canvas) { return canvas->BackgroundRendering(); })) {
+        static_cast<void>(window.grab());
+        for (ui::CanvasWidget* canvas : canvases) {
+            canvas->FinishPendingRenders();
+        }
+    }
     const QPixmap base = window.grab();
     QImage image = base.toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(base.devicePixelRatio());

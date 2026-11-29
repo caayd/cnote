@@ -1,6 +1,7 @@
 #include "ui/CanvasWidget.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -43,6 +44,7 @@
 
 #include "latex/LatexEngine.h"
 #include "ui/SelectionMath.h"
+#include "text/InlineMath.h"
 #include "text/TextEditingQt.h"
 #include "text/TextLayoutQt.h"
 
@@ -730,6 +732,13 @@ bool CanvasWidget::EnsureTiledBackdrop(const CanvasPageView& view, const Page& p
         full != nullptr && full->scale >= params.scale * 0.95f) {
         return false;
     }
+    if (const PageSnapshot* snapshot = BackgroundSnapshot(view.pageIndex); snapshot != nullptr) {
+        const std::uint64_t signature = render::PageSurfaceSignature(page, params);
+        if (RenderPending(view.pageIndex, PageRenderKind::Backdrop, signature)
+            || QueueRender(PageRenderKind::Backdrop, 1, view, *snapshot, params, signature)) {
+            return false;
+        }
+    }
     const std::size_t bytes = render::RasterBytes(size.width(), size.height());
     if (bytes > renderBudget) {
         deferred = true;
@@ -961,6 +970,304 @@ void CanvasWidget::PatchPageRasters(std::size_t pageIndex, std::uint64_t epochBe
     }
 }
 
+// --- background rendering --------------------------------------------------
+
+void CanvasWidget::SetBackgroundRendering(bool enabled) {
+    if (enabled == (renderQueue_ != nullptr)) {
+        return;
+    }
+    if (enabled) {
+        // The worker only posts a wake-up; results are applied on this thread.
+        renderQueue_ = std::make_unique<PageRenderQueue>([this]() {
+            QMetaObject::invokeMethod(this, [this]() { ApplyRenderResults(); }, Qt::QueuedConnection);
+        });
+    } else {
+        renderQueue_.reset();
+        pendingRenders_.clear();
+        pageSnapshots_.clear();
+    }
+    update();
+}
+
+void CanvasWidget::FinishPendingRenders() {
+    if (renderQueue_ == nullptr) {
+        return;
+    }
+    renderQueue_->WaitIdle();
+    ApplyRenderResults();
+}
+
+const CanvasWidget::PageSnapshot* CanvasWidget::BackgroundSnapshot(std::size_t pageIndex) {
+    const Document& document = controller_.DocumentRef();
+    if (renderQueue_ == nullptr || pageIndex >= document.PageCount()) {
+        return nullptr;
+    }
+    // Right after an in-place edit (stale rasters still underneath) and while
+    // a text or formula is being edited, the page renders inline as before:
+    // the underlay shows the previous content, so waiting a few frames for
+    // the worker would show an undone or moved object at its old place, or
+    // the edited text twice.
+    // EditingPageIndex() is the current page when nothing is being edited.
+    if ((controller_.EditingTextIndex().has_value() || controller_.EditingLatexIndex().has_value())
+        && controller_.EditingPageIndex() == pageIndex) {
+        return nullptr;
+    }
+    if (const auto page = surfaces_.find(pageIndex); page != surfaces_.end()
+        && std::any_of(page->second.entries.begin(), page->second.entries.end(),
+            [](const SurfaceEntry& entry) { return entry.stale; })) {
+        return nullptr;
+    }
+    const std::uint64_t epoch = document.PageEpoch(pageIndex);
+    const std::uint64_t transient = controller_.PageTransientGeneration(pageIndex);
+    for (const PageSnapshot& snapshot : pageSnapshots_) {
+        if (snapshot.pageIndex == pageIndex && snapshot.epoch == epoch && snapshot.transient == transient) {
+            return snapshot.page != nullptr ? &snapshot : nullptr;
+        }
+    }
+    std::erase_if(pageSnapshots_, [pageIndex](const PageSnapshot& snapshot) { return snapshot.pageIndex == pageIndex; });
+    // Visible pages plus the prefetch margin; anything older is cheap to retake.
+    constexpr std::size_t kMaxPageSnapshots = 16;
+    if (pageSnapshots_.size() >= kMaxPageSnapshots) {
+        pageSnapshots_.erase(pageSnapshots_.begin());
+    }
+    const Page& page = document.PageAt(pageIndex);
+    PageSnapshot snapshot { pageIndex, epoch, transient, {}, {} };
+    // MicroTeX keeps process-global parser state, so a page with a formula
+    // (display or inline) renders on the GUI thread.
+    bool offThread = page.latexes.empty()
+        && std::none_of(page.texts.begin(), page.texts.end(),
+            [](const PageText& text) { return !text::FindInlineMath(text.content).empty(); });
+    if (offThread && pdfBackground_ != nullptr && page.raster.pixels.empty()
+        && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
+        offThread = pdfBackground_->ThreadSource(page.sourcePdfSourceIndex, page.sourcePdfPageIndex, 1.0f) != nullptr;
+    }
+    if (offThread) {
+        if (!page.texts.empty()) {
+            // The bundled text fonts register on this thread, before a worker
+            // lays out the page's text.
+            text::WarmTextFonts();
+        }
+        snapshot.page = std::make_shared<const Page>(page);
+        snapshot.bounds = std::make_shared<const render::PageObjectBounds>(
+            objectBoundsCache_.ForPage(document, pageIndex, controller_.TransientGeneration()));
+    }
+    pageSnapshots_.push_back(std::move(snapshot));
+    return pageSnapshots_.back().page != nullptr ? &pageSnapshots_.back() : nullptr;
+}
+
+bool CanvasWidget::RenderPending(
+    std::size_t pageIndex, PageRenderKind kind, std::uint64_t signature, const QRect& tile) const {
+    return std::any_of(pendingRenders_.begin(), pendingRenders_.end(), [&](const PendingRender& pending) {
+        return pending.pageIndex == pageIndex && pending.kind == kind && pending.signature == signature
+            && pending.tile == tile;
+    });
+}
+
+bool CanvasWidget::AnyRenderPending(std::size_t pageIndex) const {
+    return std::any_of(pendingRenders_.begin(), pendingRenders_.end(),
+        [pageIndex](const PendingRender& pending) { return pending.pageIndex == pageIndex; });
+}
+
+bool CanvasWidget::QueueRender(PageRenderKind kind, int priority, const CanvasPageView& view,
+    const PageSnapshot& snapshot, render::PageRenderParams params, std::uint64_t signature,
+    std::vector<QRect> tiles, const QRect& pdfRegion) {
+    PageRenderJob job;
+    job.kind = kind;
+    job.priority = priority;
+    job.pageIndex = view.pageIndex;
+    job.pageEpoch = snapshot.epoch;
+    job.signature = signature;
+    job.scale = params.scale;
+    job.devicePixelRatio = params.devicePixelRatio;
+    job.page = snapshot.page;
+    job.bounds = snapshot.bounds;
+    const Page& page = *snapshot.page;
+    if (params.pdfBackground != nullptr && page.raster.pixels.empty()
+        && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
+        // PaintPageBackground asks for the background at the device scale.
+        job.pdf = params.pdfBackground->ThreadSource(page.sourcePdfSourceIndex, page.sourcePdfPageIndex,
+            std::max(0.01f, params.scale * params.devicePixelRatio));
+        if (job.pdf == nullptr) {
+            return false;
+        }
+        job.pdfOwner = params.pdfBackground;
+    }
+    params.pdfBackground = nullptr;
+    params.objectBounds = nullptr;
+    params.pdfBackgroundRegion.reset();
+    job.params = std::move(params);
+    job.pdfRegion = pdfRegion;
+    std::vector<QRect> pendingTiles = kind == PageRenderKind::Tiles ? tiles : std::vector<QRect> { QRect() };
+    job.tiles = std::move(tiles);
+    const std::uint64_t id = renderQueue_->Enqueue(std::move(job));
+    for (const QRect& tile : pendingTiles) {
+        pendingRenders_.push_back(PendingRender { id, view.pageIndex, kind, signature, tile });
+    }
+    return true;
+}
+
+void CanvasWidget::CancelStaleRenders(std::size_t nearbyBegin, std::size_t nearbyEnd, float scale) {
+    if (renderQueue_ == nullptr) {
+        return;
+    }
+    const Document& document = controller_.DocumentRef();
+    const std::vector<PageRenderJob> cancelled = renderQueue_->CancelIf([&](const PageRenderJob& job) {
+        return job.pageIndex < nearbyBegin || job.pageIndex >= nearbyEnd || job.pageIndex >= document.PageCount()
+            || job.pageEpoch != document.PageEpoch(job.pageIndex)
+            || (job.kind != PageRenderKind::Backdrop && job.scale != scale);
+    });
+    for (const PageRenderJob& job : cancelled) {
+        std::erase_if(pendingRenders_, [&job](const PendingRender& pending) { return pending.id == job.id; });
+    }
+}
+
+void CanvasWidget::PrefetchNearbyPages(
+    std::size_t nearbyBegin, std::size_t nearbyEnd, std::size_t visibleBegin, std::size_t visibleEnd) {
+    if (renderQueue_ == nullptr || zoomSession_.has_value()) {
+        return;
+    }
+    const Document& document = controller_.DocumentRef();
+    const PageLayout& layout = EnsurePageLayout();
+    for (std::size_t index = nearbyBegin; index < nearbyEnd && index < document.PageCount(); ++index) {
+        if (index >= visibleBegin && index < visibleEnd) {
+            continue;
+        }
+        const CanvasPageView view = PageViewAt(layout, index);
+        const Page& page = document.PageAt(index);
+        // Tiled pages fill their tiles once they are in view.
+        if (!view.valid || !PageSurfaceFits(view, page)) {
+            continue;
+        }
+        const render::PageRenderParams params = RenderParamsFor(view);
+        const std::uint64_t signature = render::PageSurfaceSignature(page, params);
+        if (const SurfaceEntry* entry = FindSurfaceEntry(index, view.scale, params.devicePixelRatio);
+            entry != nullptr && !entry->tiled && entry->cache.signature == signature && !entry->cache.image.isNull()) {
+            continue;
+        }
+        if (RenderPending(index, PageRenderKind::Surface, signature)) {
+            continue;
+        }
+        if (const PageSnapshot* snapshot = BackgroundSnapshot(index); snapshot != nullptr) {
+            QueueRender(PageRenderKind::Surface, 3, view, *snapshot, params, signature);
+        }
+    }
+}
+
+void CanvasWidget::ApplyRenderResults() {
+    if (renderQueue_ == nullptr) {
+        return;
+    }
+    std::vector<PageRenderResult> results = renderQueue_->TakeResults();
+    if (results.empty()) {
+        return;
+    }
+    const Document& document = controller_.DocumentRef();
+    QRegion dirty;
+    for (PageRenderResult& result : results) {
+        PageRenderJob& job = result.job;
+        std::erase_if(pendingRenders_, [&job](const PendingRender& pending) { return pending.id == job.id; });
+        if (job.pdf != nullptr && pdfBackground_ != nullptr && pdfBackground_ == job.pdfOwner) {
+            // Later GUI-side patches crop the same PDF pixels these tiles used.
+            pdfBackground_->AdoptRendered(*job.pdf);
+        }
+        if (job.pageIndex >= document.PageCount() || document.PageEpoch(job.pageIndex) != job.pageEpoch
+            || job.devicePixelRatio != cachedDevicePixelRatio_) {
+            continue;
+        }
+        // A result renders the content it was queued for; drop it when the
+        // page's raster inputs (an edit, a setting, the editing exclusion)
+        // have moved on since.
+        const CanvasPageView view = CalculatePageView(job.pageIndex);
+        if (!view.valid) {
+            continue;
+        }
+        CanvasPageView jobView = view;
+        jobView.scale = job.scale;
+        const Page& page = document.PageAt(job.pageIndex);
+        if (render::PageSurfaceSignature(page, RenderParamsFor(jobView)) != job.signature) {
+            continue;
+        }
+        PageSurfaces& perPage = surfaces_[job.pageIndex];
+        const auto fresh = [&job](const SurfaceEntry& entry) {
+            return !entry.stale && entry.pageEpoch == job.pageEpoch && entry.scale == job.scale
+                && entry.devicePixelRatio == job.devicePixelRatio;
+        };
+        switch (job.kind) {
+        case PageRenderKind::Tiles: {
+            const auto entry = std::find_if(perPage.entries.begin(), perPage.entries.end(),
+                [&](const SurfaceEntry& candidate) {
+                    return fresh(candidate) && candidate.tiled && candidate.tileSignature == job.signature;
+                });
+            if (entry == perPage.entries.end()) {
+                break;
+            }
+            for (std::size_t index = 0; index < job.tiles.size() && index < result.tiles.size(); ++index) {
+                const QRect& tileRect = job.tiles[index];
+                const bool present = std::any_of(entry->tiles.begin(), entry->tiles.end(),
+                    [&tileRect](const SurfaceEntry::Tile& tile) { return tile.deviceRect == tileRect; });
+                if (!present) {
+                    entry->tiles.push_back(SurfaceEntry::Tile { tileRect, std::move(result.tiles[index]) });
+                    ++surfaceRenders_;
+                    // Only the tile's own pixels change (ring tiles off screen
+                    // change none); a pixel of margin covers rounding.
+                    const qreal dpr = cachedDevicePixelRatio_ > 0.0f ? cachedDevicePixelRatio_ : 1.0f;
+                    dirty += QRectF(view.rect.left() + (tileRect.x() / dpr), view.rect.top() + (tileRect.y() / dpr),
+                        tileRect.width() / dpr, tileRect.height() / dpr)
+                                 .toAlignedRect()
+                                 .adjusted(-1, -1, 1, 1)
+                                 .intersected(view.rect.toAlignedRect())
+                                 .intersected(rect());
+                }
+            }
+            continue;
+        }
+        case PageRenderKind::Surface: {
+            auto entry = std::find_if(perPage.entries.begin(), perPage.entries.end(),
+                [&](const SurfaceEntry& candidate) { return fresh(candidate) && !candidate.tiled; });
+            if (entry == perPage.entries.end()) {
+                ++surfaceScaleMisses_;
+                perPage.entries.insert(perPage.entries.begin(),
+                    SurfaceEntry { job.pageEpoch, job.scale, job.devicePixelRatio, {}, 0, false, {}, false });
+                CapPageEntries(job.pageIndex, perPage);
+                entry = perPage.entries.begin();
+            }
+            render::PageSurfaceCache& cache = entry->cache;
+            if (result.surface.isNull()) {
+                cache.failed = true;
+                cache.failedSignature = job.signature;
+            } else {
+                cache.image = std::move(result.surface);
+                cache.signature = job.signature;
+                cache.valid = true;
+                cache.failed = false;
+                cache.failedSignature = 0;
+            }
+            ++surfaceRenders_;
+            break;
+        }
+        case PageRenderKind::Backdrop: {
+            const SurfaceEntry* best = BestFullSurfaceEntry(job.pageIndex);
+            if (result.surface.isNull() || (best != nullptr && best->scale >= job.scale * 0.95f)) {
+                break;
+            }
+            render::PageSurfaceCache cache;
+            cache.image = std::move(result.surface);
+            cache.signature = job.signature;
+            cache.valid = true;
+            perPage.entries.push_back(
+                SurfaceEntry { job.pageEpoch, job.scale, job.devicePixelRatio, std::move(cache), 0, false, {}, false });
+            CapPageEntries(job.pageIndex, perPage);
+            ++surfaceRenders_;
+            break;
+        }
+        }
+        dirty += view.rect.toAlignedRect().intersected(rect());
+    }
+    if (!dirty.isEmpty()) {
+        update(dirty);
+    }
+}
+
 bool CanvasWidget::PageSurfaceFits(const CanvasPageView& view, const Page& page) const {
     const QSize size = render::PageSurfacePixelSize(page, RenderParamsFor(view));
     return render::RasterFitsBudget(size.width(), size.height());
@@ -999,6 +1306,11 @@ int CanvasWidget::SurfaceTileSize(const CanvasPageView& view) const {
 
 void CanvasWidget::EnsureVisibleTiles(SurfaceEntry& entry, const CanvasPageView& view, const Page& page,
     const QRect& visibleDeviceRect, std::uint64_t signature, std::size_t& renderBudget, bool& deferred) {
+    // Tiles of the same content epoch under another signature: a render input
+    // changed in place (an edit exclusion toggled, a stroke setting).  Those
+    // replace what is on screen right now, so they render inline as before;
+    // only tiles for new areas and scales go to the worker.
+    const bool inputsChanged = entry.tileSignature != signature && !entry.tiles.empty();
     if (entry.tileSignature != signature) {
         // A committed change (or any signature input) invalidates every tile of
         // the page; they are excerpts of the same content.
@@ -1015,6 +1327,52 @@ void CanvasWidget::EnsureVisibleTiles(SurfaceEntry& entry, const CanvasPageView&
     const int lastColumn = visible.right() / tileSize;
     const int firstRow = visible.top() / tileSize;
     const int lastRow = visible.bottom() / tileSize;
+    if (const PageSnapshot* snapshot = inputsChanged ? nullptr : BackgroundSnapshot(view.pageIndex);
+        snapshot != nullptr) {
+        // Off the GUI thread: queue the missing visible tiles, then the ring
+        // of tiles around them (one job per side, so each PDF background
+        // region stays a strip) so a pan finds its next tiles ready.  Nothing
+        // here waits; the paint draws the page's other rasters under the gaps.
+        const int lastGridColumn = (pageSize.width() - 1) / tileSize;
+        const int lastGridRow = (pageSize.height() - 1) / tileSize;
+        // 0 = in view, then top, bottom, left and right of it.
+        std::array<std::vector<QRect>, 5> groups;
+        std::array<QRect, 5> bounds;
+        for (int row = std::max(0, firstRow - 1); row <= std::min(lastGridRow, lastRow + 1); ++row) {
+            for (int column = std::max(0, firstColumn - 1); column <= std::min(lastGridColumn, lastColumn + 1);
+                 ++column) {
+                const QRect tileRect(
+                    column * tileSize, row * tileSize,
+                    std::min(tileSize, pageSize.width() - (column * tileSize)),
+                    std::min(tileSize, pageSize.height() - (row * tileSize)));
+                if (tileRect.isEmpty()
+                    || std::any_of(entry.tiles.begin(), entry.tiles.end(),
+                        [&tileRect](const SurfaceEntry::Tile& tile) { return tile.deviceRect == tileRect; })
+                    || RenderPending(view.pageIndex, PageRenderKind::Tiles, signature, tileRect)) {
+                    continue;
+                }
+                const std::size_t group = row < firstRow ? 1U
+                    : row > lastRow                      ? 2U
+                    : column < firstColumn               ? 3U
+                    : column > lastColumn                ? 4U
+                                                         : 0U;
+                groups[group].push_back(tileRect);
+                bounds[group] |= tileRect;
+            }
+        }
+        const render::PageRenderParams params = RenderParamsFor(view);
+        bool queued = true;
+        for (std::size_t group = 0; group < groups.size() && queued; ++group) {
+            if (!groups[group].empty()) {
+                queued = QueueRender(PageRenderKind::Tiles, group == 0U ? 0 : 2, view, *snapshot, params, signature,
+                    std::move(groups[group]), bounds[group]);
+            }
+        }
+        if (queued) {
+            TrimEntryTiles(entry, visible);
+            return;
+        }
+    }
     // Pick the missing tiles this paint can afford first, so the PDF
     // background below is rendered for exactly their bounds.
     std::vector<QRect> wanted;
@@ -1248,6 +1606,22 @@ CanvasWidget::SurfaceEntry* CanvasWidget::EnsureSurfaceEntry(const CanvasPageVie
             // raster (if any) instead of trying again on every paint.
             return &entry;
         }
+        // A raster under another signature is the page on screen with a
+        // render input changed in place (see EnsureVisibleTiles): inline.
+        const bool inputsChanged = entry.cache.valid && !entry.cache.image.isNull();
+        if (const PageSnapshot* snapshot = inputsChanged ? nullptr : BackgroundSnapshot(view.pageIndex);
+            snapshot != nullptr) {
+            // The previous raster (if any) keeps painting until the new one
+            // arrives from the worker.
+            if (entry.tiled) {
+                entry.tiled = false;
+                entry.tiles.clear();
+            }
+            if (RenderPending(view.pageIndex, PageRenderKind::Surface, signature)
+                || QueueRender(PageRenderKind::Surface, 0, view, *snapshot, params, signature)) {
+                return &entry;
+            }
+        }
         const QSize size = render::PageSurfacePixelSize(page, params);
         const std::size_t bytes = render::RasterBytes(size.width(), size.height());
         if (bytes > renderBudget) {
@@ -1273,10 +1647,20 @@ CanvasWidget::SurfaceEntry* CanvasWidget::EnsureSurfaceEntry(const CanvasPageVie
         return &entry;
     }
 
-    // New scale/DPR entry.  Above the per-surface budget: tile the visible
-    // region.  A tiled entry needs at least one tile of render budget before it
-    // is worth creating.
-    if (!fits) {
+    // New scale/DPR entry.  Rendered off the GUI thread, a full surface is
+    // queued (its entry is made when it arrives) and a tiled entry is made now
+    // to receive its tiles.  Rendered inline, the page is above the
+    // per-surface budget: tile the visible region, and a tiled entry needs at
+    // least one tile of render budget before it is worth creating.
+    const bool offThread = BackgroundSnapshot(view.pageIndex) != nullptr;
+    if (fits && offThread) {
+        const PageSnapshot* snapshot = BackgroundSnapshot(view.pageIndex);
+        if (RenderPending(view.pageIndex, PageRenderKind::Surface, signature)
+            || QueueRender(PageRenderKind::Surface, 0, view, *snapshot, params, signature)) {
+            return nullptr;
+        }
+    }
+    if (!fits && !offThread) {
         const std::optional<QRect> visible = VisiblePageDeviceRect(view, page, clip);
         if (!visible.has_value()) {
             return nullptr;
@@ -1289,7 +1673,7 @@ CanvasWidget::SurfaceEntry* CanvasWidget::EnsureSurfaceEntry(const CanvasPageVie
             deferred = true;
             return nullptr;
         }
-    } else {
+    } else if (fits) {
         const QSize size = render::PageSurfacePixelSize(page, params);
         if (render::RasterBytes(size.width(), size.height()) > renderBudget) {
             deferred = true;
@@ -2322,6 +2706,11 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             }
             return a.visibleArea > b.visibleArea;
         });
+    // Background renders: drop queued jobs this view no longer needs, and let
+    // pages one viewport above and below render ahead of a scroll.
+    const PageIndexRange nearbyRange = PageRangeForVertical(
+        widgetRect.top() - widgetRect.height(), widgetRect.bottom() + widgetRect.height());
+    CancelStaleRenders(nearbyRange.begin, nearbyRange.end, layout.scale);
     std::size_t renderBudget = render::kSurfaceRenderBytesPerPaint;
     std::vector<QRect> deferredSurfaceRects;
     for (const PendingSurface& pending : pendingSurfaces) {
@@ -2352,6 +2741,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             deferredSurfaceRects.push_back(pending.view.rect.toAlignedRect().intersected(rect()));
         }
     }
+    PrefetchNearbyPages(nearbyRange.begin, nearbyRange.end, visibleRange.begin, visibleRange.end);
 
     for (std::size_t index = visibleRange.begin; index < visibleRange.end; ++index) {
         const CanvasPageView view = PageViewAt(layout, index);
@@ -2498,6 +2888,11 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             // No fresh raster at this scale yet (deferred replacement, a zoom
             // session, or an edit whose re-render is pending): the page's other
             // rasters, resampled, with the sharpest on top.
+        } else if (AnyRenderPending(view.pageIndex)) {
+            // Its raster is on the way from the render worker: a blank page
+            // for these frames, instead of painting it vector-live here (a
+            // PDF background or dense ink would stall this paint).
+            painter.fillRect(view.rect, Qt::white);
         } else {
             // Nothing cached at any scale: paint the page vector-live.  This is
             // bounded memory; the pre-pass's deferred render replaces it.

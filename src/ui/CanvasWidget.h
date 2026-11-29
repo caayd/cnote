@@ -28,6 +28,7 @@
 #include "render/PageObjectBounds.h"
 #include "ui/SelectionGeometry.h"
 #include "ui/CanvasController.h"
+#include "ui/PageRenderQueue.h"
 #include "ui/EraserTrail.h"
 #include "ui/InteractionRouter.h"
 #include "ui/InlineMathTextEdit.h"
@@ -101,6 +102,23 @@ public:
     // --- document changes -------------------------------------------------
     void NotifyDocumentChanged();
     void SetPdfBackgroundProvider(render::PdfBackgroundProvider* provider);
+
+    // --- background rendering --------------------------------------------
+    // With background rendering on, page rasters (full surfaces, tiles and
+    // tiled pages' backdrops) render on a worker thread from a copy of the
+    // page; the canvas paints what it has (other scales, the previous content,
+    // or a blank page) until they arrive, so panning and zooming never wait
+    // for a raster.  Pages with LaTeX (display or inline) and providers that
+    // cannot render off the GUI thread still render inline.  Off by default:
+    // a canvas outside the application window renders synchronously.  Turning
+    // it off waits for the job in flight.
+    void SetBackgroundRendering(bool enabled);
+    [[nodiscard]] bool BackgroundRendering() const { return renderQueue_ != nullptr; }
+    // Waits for every queued render and applies the results (headless
+    // captures and tests that need the finished frame).
+    void FinishPendingRenders();
+    // Renders queued or running for this canvas.
+    [[nodiscard]] std::size_t PendingRenderCount() const { return pendingRenders_.size(); }
 
     // --- interaction (plan step 5.1: PointerSample-shaped entry points) ----
     // The widget is only a host for the router: it converts Qt events into
@@ -1182,6 +1200,50 @@ private:
     // retained raster.
     std::uint64_t snapGhostVectorPaints_ = 0;
     std::uint64_t snapGhostRasterPaints_ = 0;
+
+    // --- background rendering --------------------------------------------
+    // A page copy (and its object bounds) for render jobs, taken once per
+    // page epoch and transient generation.  `page` is null when the page must
+    // render on the GUI thread (LaTeX, or a PDF provider without a thread
+    // source).
+    struct PageSnapshot {
+        std::size_t pageIndex = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t transient = 0;
+        std::shared_ptr<const Page> page;
+        std::shared_ptr<const render::PageObjectBounds> bounds;
+    };
+    // A queued or running job, so a paint does not queue the same raster twice.
+    struct PendingRender {
+        std::uint64_t id = 0;
+        std::size_t pageIndex = 0;
+        PageRenderKind kind = PageRenderKind::Tiles;
+        std::uint64_t signature = 0;
+        QRect tile;
+    };
+    // The page's snapshot when it renders on the worker, else null.
+    [[nodiscard]] const PageSnapshot* BackgroundSnapshot(std::size_t pageIndex);
+    [[nodiscard]] bool RenderPending(
+        std::size_t pageIndex, PageRenderKind kind, std::uint64_t signature, const QRect& tile = QRect()) const;
+    [[nodiscard]] bool AnyRenderPending(std::size_t pageIndex) const;
+    // Queues one job for `view`'s page; false when the job cannot render off
+    // the GUI thread (the caller renders inline).
+    bool QueueRender(PageRenderKind kind, int priority, const CanvasPageView& view, const PageSnapshot& snapshot,
+        render::PageRenderParams params, std::uint64_t signature, std::vector<QRect> tiles = {},
+        const QRect& pdfRegion = QRect());
+    // Drops queued jobs the view no longer needs: another scale, another
+    // content epoch, or pages far from the viewport.
+    void CancelStaleRenders(std::size_t nearbyBegin, std::size_t nearbyEnd, float scale);
+    // Queues full surfaces of pages just outside the viewport.
+    void PrefetchNearbyPages(std::size_t nearbyBegin, std::size_t nearbyEnd, std::size_t visibleBegin,
+        std::size_t visibleEnd);
+    // GUI thread: moves finished rasters into their entries and repaints.
+    void ApplyRenderResults();
+    std::vector<PageSnapshot> pageSnapshots_ {};
+    std::vector<PendingRender> pendingRenders_ {};
+    // Last member: destroyed first, so its worker stops before anything a job
+    // result could be applied to.
+    std::unique_ptr<PageRenderQueue> renderQueue_ {};
 
     static constexpr std::size_t kScalesPerPage = 3;
 };

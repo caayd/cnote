@@ -55,13 +55,15 @@ struct PlacementCacheState {
     std::uint64_t generation = 0;
 };
 
+// Per thread, like the text layout caches: the canvas' render worker may lay
+// out page text while the GUI thread edits it.
 PlacementCacheState& PlacementCache() {
-    static PlacementCacheState cache;
+    thread_local PlacementCacheState cache;
     return cache;
 }
 
 std::uint64_t& PlacementMisses() {
-    static std::uint64_t misses = 0;
+    thread_local std::uint64_t misses = 0;
     return misses;
 }
 
