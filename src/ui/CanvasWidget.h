@@ -104,6 +104,11 @@ public:
     // The controller finished extracting a page's PDF text in the background:
     // the hover cursor re-probes (an I-beam may now apply).
     void NotifyPdfTextReady();
+    // Non-empty while the shell opens a document in the background: the
+    // canvas paints only its backdrop and this label, never the pages of the
+    // document being replaced.
+    void SetLoadingLabel(const QString& label);
+    [[nodiscard]] const QString& LoadingLabel() const { return loadingLabel_; }
     void SetPdfBackgroundProvider(render::PdfBackgroundProvider* provider);
 
     // --- background rendering --------------------------------------------
@@ -1251,6 +1256,7 @@ private:
     void ApplyRenderResults();
     std::vector<PageSnapshot> pageSnapshots_ {};
     std::vector<PendingRender> pendingRenders_ {};
+    QString loadingLabel_ {};
     // PaintCommittedInk's strokes per page, in commit order.
     std::unordered_map<std::size_t, std::vector<Stroke>> committedInk_ {};
     // Last member: destroyed first, so its worker stops before anything a job

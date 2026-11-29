@@ -54,6 +54,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -75,6 +76,7 @@
 #include "qt/QtDocumentController.h"
 #include "latex/LatexEngine.h"
 #include "qt/QtMainWindow.h"
+#include "ui/CanvasWidget.h"
 #include "settings/SettingsStoreQt.h"
 #include "render/PageRenderer.h"
 #include "shell/AppManager.h"
@@ -1109,6 +1111,80 @@ void RecentReopenSkipsWriteAndMenuRebuild() {
     Check(persisted.recentDocumentPaths.size() == 1U
             && persisted.recentDocumentPaths.front() == target.lexically_normal(),
         "the persisted recent list still holds exactly the reopened file");
+    cnote::qt::QtMainWindow::SetHeadlessModals(headless);
+}
+
+// The interactive open loads off the GUI thread: the window shows the opening
+// state (no document, commands off) until the load lands, a later open or New
+// supersedes it, and a failed load restores the document on screen.
+void BackgroundOpenAttachesWhenLoaded() {
+    const std::filesystem::path dir = MakeTempDir("background-open");
+    cnote::settings::SettingsStoreQt::OverrideSettingsPath(dir / "settings.ini");
+    const bool headless = cnote::qt::QtMainWindow::HeadlessModals();
+    cnote::qt::QtMainWindow::SetHeadlessModals(true);
+    const std::filesystem::path first = dir / "first.cnote";
+    const std::filesystem::path second = dir / "second.cnote";
+    Check(cnote::ProjectFile::Save(MakeProject(u"first"), first), "prepare the first background target");
+    Check(cnote::ProjectFile::Save(MakeProject(u"second"), second), "prepare the second background target");
+    const auto settle = [](cnote::qt::QtMainWindow& window) {
+        QElapsedTimer timer;
+        timer.start();
+        while (window.OpeningDocument() && timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        return !window.OpeningDocument();
+    };
+
+    cnote::AppManager manager;
+    cnote::qt::QtMainWindow window(manager);
+    int finished = 0;
+    bool finishedOpened = false;
+    window.OpenPathInBackground(first, [&](bool opened) {
+        ++finished;
+        finishedOpened = opened;
+    });
+    Check(window.OpeningDocument(), "a background open is pending at once");
+    Check(window.Controller().DocumentRef().FilePath().empty(),
+        "the untitled document stays attached until the load lands");
+    Check(!window.Canvas()->LoadingLabel().isEmpty() && !window.Canvas()->isEnabled(),
+        "the canvas shows the opening state and takes no input");
+    Check(window.windowTitle().contains(QStringLiteral("first.cnote")), "the title names the file being opened");
+    Check(settle(window), "the background open lands");
+    Check(finished == 1 && finishedOpened, "the completion reports the attached document");
+    Check(window.Controller().DocumentRef().FilePath() == first, "the loaded project is attached");
+    Check(window.Canvas()->LoadingLabel().isEmpty() && window.Canvas()->isEnabled(), "the opening state ends");
+    const cnote::settings::Settings persisted = cnote::settings::SettingsStoreQt().Load();
+    Check(!persisted.recentDocumentPaths.empty() && persisted.recentDocumentPaths.front() == first.lexically_normal(),
+        "a background open records the recent file");
+
+    // A second open supersedes the first: only the later file attaches, and the
+    // superseded completion never reports.
+    finished = 0;
+    window.OpenPathInBackground(dir / "missing.cnote", [&](bool) { ++finished; });
+    window.OpenPathInBackground(second);
+    Check(settle(window), "the superseding open lands");
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    Check(window.Controller().DocumentRef().FilePath() == second, "the later open wins");
+    Check(finished == 0, "a superseded open does not report");
+
+    // New supersedes a pending open: the loaded document is dropped.
+    window.OpenPathInBackground(first);
+    window.NewDocument();
+    Check(!window.OpeningDocument(), "New ends the pending open");
+    QElapsedTimer drain;
+    drain.start();
+    while (drain.elapsed() < 300) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    Check(window.Controller().DocumentRef().FilePath().empty(), "a load superseded by New never attaches");
+
+    // A load that fails reports and leaves the document on screen as it was.
+    bool failedReported = false;
+    window.OpenPathInBackground(dir / "missing.cnote", [&](bool opened) { failedReported = !opened; });
+    Check(settle(window), "the failing open settles");
+    Check(failedReported, "a failed background open reports");
+    Check(window.Controller().DocumentRef().FilePath().empty() && window.Canvas()->isEnabled(),
+        "a failed background open keeps the current document");
     cnote::qt::QtMainWindow::SetHeadlessModals(headless);
 }
 
@@ -2646,6 +2722,7 @@ int main(int argc, char** argv) {
 
     RecentDocumentsRoundTripAndRules();
     RecentReopenSkipsWriteAndMenuRebuild();
+    BackgroundOpenAttachesWhenLoaded();
 
     FailedCloseSaveKeepsWindowAlive();
     SuccessfulCloseSavesAndCloses();

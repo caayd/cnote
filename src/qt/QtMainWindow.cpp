@@ -1,6 +1,7 @@
 #include "qt/QtMainWindow.h"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <utility>
 
@@ -29,7 +30,9 @@
 #include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
 
+#include "PdfBackend.h"
 #include "ProjectSaveQueue.h"
+#include "qt/QtDocumentIo.h"
 #include "Unicode.h"
 #include "document/SelectionClipboardQt.h"
 #include "settings/KeyBindingQt.h"
@@ -601,7 +604,7 @@ void QtMainWindow::CreateChrome() {
         settingsStore_.Save(settings_);
         // Reference App::SetColorIndex (ToolbarState.cpp:520-535): a palette
         // pick recolors the current selection as well as the active slot.
-        if (!settings_.palette.empty()) {
+        if (!settings_.palette.empty() && !pendingOpen_.has_value()) {
             controller_.RecolorSelection(settings_.palette[index % settings_.palette.size()]);
         }
         UpdateChrome();
@@ -1228,7 +1231,7 @@ void QtMainWindow::RefreshRecentMenu() {
 }
 
 void QtMainWindow::OpenRecentPath(const std::filesystem::path& path) {
-    static_cast<void>(OpenPath(path));
+    OpenPathInBackground(path);
 }
 
 ui::NewPageDraft QtMainWindow::CurrentPageDraft() const {
@@ -1476,16 +1479,12 @@ QtMainWindow::~QtMainWindow() {
 }
 
 bool QtMainWindow::OpenPath(const std::filesystem::path& path) {
+    // A synchronous open replaces whatever a background open would attach.
+    CancelPendingOpen();
     // Finish the live overlay first: its typed content is committed, never
     // discarded, and the document is settled before a replacement can happen.
     controller_.FinishInteraction();
     canvas_->SyncEditOverlay();
-    const auto recordIfOpened = [this](bool opened, const std::filesystem::path& openedPath) {
-        if (opened) {
-            RecordRecentPath(openedPath);
-        }
-        return opened;
-    };
 
     // Same-file joins: reuse the shared session instead of decoding twice.
     if (const std::shared_ptr<ProjectSession> existing = manager_.FindOpenSession(path); existing != nullptr) {
@@ -1496,15 +1495,8 @@ bool QtMainWindow::OpenPath(const std::filesystem::path& path) {
             return false;
         }
         controller_.AttachSession(existing);
-        canvas_->SetPdfBackgroundProvider(controller_.PdfBackground());
-        canvas_->ResetView();  // reference open: zoom 1.0 with panY_ 0
-        if (sidebar_ != nullptr) {
-            sidebar_->SetDocument(&controller_.DocumentRef(), controller_.PdfBackground());
-            sidebar_->NotifyDocumentChanged();
-            sidebar_->SetCurrentPage(controller_.CurrentPageIndex());
-        }
-        UpdateChrome();
-        return recordIfOpened(true, path);
+        FinishOpen(path);
+        return true;
     }
 
     if (!RetainCurrentSession()) {
@@ -1513,15 +1505,103 @@ bool QtMainWindow::OpenPath(const std::filesystem::path& path) {
 
     std::string error;
     if (!controller_.OpenFile(path, &error)) {
-        ReportError(QStringLiteral("Could not open %1\n%2")
-            .arg(QString::fromStdString(path.string()), QString::fromStdString(error)));
+        ReportOpenError(path, error);
         return false;
     }
+    FinishOpen(path);
+    return true;
+}
+
+void QtMainWindow::OpenPathInBackground(const std::filesystem::path& path, std::function<void(bool)> onFinished) {
+    if (pendingOpen_.has_value() && pendingOpen_->path == path) {
+        return;  // already on its way
+    }
+    CancelPendingOpen();
+    controller_.FinishInteraction();
+    canvas_->SyncEditOverlay();
+    if (manager_.FindOpenSession(path) != nullptr) {
+        // Joining an open session decodes nothing.
+        const bool opened = OpenPath(path);
+        if (onFinished) {
+            onFinished(opened);
+        }
+        return;
+    }
+    if (!RetainCurrentSession()) {
+        return;
+    }
+    const std::uint64_t id = ++nextOpenId_;
+    pendingOpen_ = PendingOpen { id, path, std::move(onFinished) };
+    SetOpeningState(true);
+    // The worker owns its inputs and its own backend handle (PDFium calls
+    // serialize globally); the result is applied on this thread.  A
+    // superseded load still runs to its end, and its result is dropped.
+    openLoads_.push_back(std::async(std::launch::async, [this, id, path]() {
+        PdfiumBackend backend;
+        auto result = std::make_shared<LoadResult>();
+        result->document = LoadDocument(path, backend, &result->error);
+        QMetaObject::invokeMethod(this, [this, id, result]() { ApplyBackgroundOpen(id, std::move(*result)); },
+            Qt::QueuedConnection);
+    }));
+}
+
+void QtMainWindow::ApplyBackgroundOpen(std::uint64_t id, LoadResult result) {
+    std::erase_if(openLoads_, [](const std::future<void>& load) {
+        return load.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    if (!pendingOpen_.has_value() || pendingOpen_->id != id) {
+        return;  // superseded or cancelled
+    }
+    PendingOpen open = std::move(*pendingOpen_);
+    pendingOpen_.reset();
+    SetOpeningState(false);
+    if (!result.document.has_value()) {
+        ReportOpenError(open.path, result.error);
+        if (open.onFinished) {
+            open.onFinished(false);
+        }
+        return;
+    }
+    // Another window may have opened the same file meanwhile: one session per
+    // file, so join it instead of attaching a second copy.
+    if (const std::shared_ptr<ProjectSession> existing = manager_.FindOpenSession(open.path); existing != nullptr) {
+        controller_.AttachSession(existing);
+    } else {
+        controller_.AttachLoadedDocument(std::move(*result.document));
+    }
+    FinishOpen(open.path);
+    if (open.onFinished) {
+        open.onFinished(true);
+    }
+}
+
+void QtMainWindow::CancelPendingOpen() {
+    if (!pendingOpen_.has_value()) {
+        return;
+    }
+    pendingOpen_.reset();
+    SetOpeningState(false);
+}
+
+void QtMainWindow::SetOpeningState(bool opening) {
+    // The canvas and sidebar go inert and show no page of the document being
+    // replaced; UpdateChrome disables the window commands (pendingOpen_).
+    canvas_->SetLoadingLabel(opening
+            ? QStringLiteral("Opening %1\u2026")
+                  .arg(QFileInfo(QString::fromStdU16String(pendingOpen_->path.u16string())).fileName())
+            : QString());
+    canvas_->setEnabled(!opening);
+    if (sidebar_ != nullptr) {
+        sidebar_->setEnabled(!opening);
+    }
+    UpdateChrome();
+}
+
+void QtMainWindow::FinishOpen(const std::filesystem::path& path) {
     if (newPageDialog_ != nullptr) {
         newPageDialog_->setDefaults(controller_.NewPageDefaults(), recentPageColors_);
         newPageDialog_->syncDraftFromDefaults();
     }
-
     canvas_->SetPdfBackgroundProvider(controller_.PdfBackground());
     // Reference open: zoom 1.0 and panY_ 0, i.e. the current page's top sits
     // kTopInset below the canvas top; the view is not centred on open.
@@ -1532,18 +1612,24 @@ bool QtMainWindow::OpenPath(const std::filesystem::path& path) {
         sidebar_->SetCurrentPage(controller_.CurrentPageIndex());
     }
     UpdateChrome();
-    return recordIfOpened(true, path);
+    RecordRecentPath(path);
+}
+
+void QtMainWindow::ReportOpenError(const std::filesystem::path& path, const std::string& error) {
+    ReportError(QStringLiteral("Could not open %1\n%2")
+        .arg(QString::fromStdString(path.string()), QString::fromStdString(error)));
 }
 
 void QtMainWindow::OpenFileDialog() {
     const QString selected = AskFileName(
         this, false, QStringLiteral("Open"), QStringLiteral("cnote projects and PDFs (*.cnote *.pdf);;All files (*)"));
     if (!selected.isEmpty()) {
-        static_cast<void>(OpenPath(std::filesystem::path(selected.toStdString())));
+        OpenPathInBackground(std::filesystem::path(selected.toStdString()));
     }
 }
 
 void QtMainWindow::NewDocument() {
+    CancelPendingOpen();
     controller_.FinishInteraction();
     canvas_->SyncEditOverlay();
     if (!RetainCurrentSession()) {
@@ -1692,6 +1778,9 @@ bool QtMainWindow::ExportPdf(bool embedProject) {
 }
 
 void QtMainWindow::Undo() {
+    if (pendingOpen_.has_value()) {
+        return;  // the document on screen is being replaced
+    }
     // Undo stays reachable from the toolbar while an editor owns the keyboard.
     // The controller commits the captured overlay content first (never an empty
     // commit that erased the object) and then applies the history step.
@@ -1703,6 +1792,9 @@ void QtMainWindow::Undo() {
 }
 
 void QtMainWindow::Redo() {
+    if (pendingOpen_.has_value()) {
+        return;
+    }
     if (controller_.Redo()) {
         canvas_->NotifyDocumentChanged();
     }
@@ -2364,9 +2456,13 @@ bool QtMainWindow::eventFilter(QObject* watched, QEvent* event) {
 void QtMainWindow::UpdateChrome() {
     const Document& document = controller_.DocumentRef();
     const std::size_t pages = document.PageCount();
-    const QString fileLabel = document.FilePath().empty()
-        ? QStringLiteral("Untitled")
-        : QFileInfo(QString::fromStdU16String(document.FilePath().u16string())).fileName();
+    // While a document opens in the background the chrome names that file;
+    // the one being replaced is no longer on screen.
+    const QString fileLabel = !canvas_->LoadingLabel().isEmpty()
+        ? canvas_->LoadingLabel()
+        : (document.FilePath().empty()
+                ? QStringLiteral("Untitled")
+                : QFileInfo(QString::fromStdU16String(document.FilePath().u16string())).fileName());
     // The title that taskbar/Alt-Tab and any native frame show follows the
     // open document's file name, matching the toolbar band's own label.
     setWindowTitle(fileLabel);
@@ -2394,8 +2490,8 @@ void QtMainWindow::UpdateChrome() {
         // button must stay reachable so the click commits that content (and
         // then undoes), instead of looking dead and losing the edit.
         toolbar_->SetUndoRedoEnabled(
-            controller_.CanUndo() || editorOwnsKeyboard,
-            controller_.CanRedo() || editorOwnsKeyboard);
+            !pendingOpen_.has_value() && (controller_.CanUndo() || editorOwnsKeyboard),
+            !pendingOpen_.has_value() && (controller_.CanRedo() || editorOwnsKeyboard));
         toolbar_->SetTitle(fileLabel);
         toolbar_->SetMaximized(IsWindowMaximized());
         toolbar_->SetColorIndex(settings_.colorIndex);
@@ -2422,7 +2518,7 @@ void QtMainWindow::UpdateChrome() {
         }
     }
     if (sidebar_ != nullptr) {
-        sidebar_->SetDocument(&document, controller_.PdfBackground());
+        sidebar_->SetDocument(pendingOpen_.has_value() ? nullptr : &document, controller_.PdfBackground());
         if (sidebarAction_ != nullptr) {
             sidebarAction_->setChecked(sidebar_->IsOpen());
         }
@@ -2447,16 +2543,26 @@ void QtMainWindow::UpdateChrome() {
     // command shortcuts like zoom presets or tool keys must not fire mid-edit.
     // Command-state actions (save/undo/redo/copy/cut above) combine the gate
     // with their own applicability; the rest are simply disabled.
+    // While a document opens in the background, commands would act on the
+    // document it replaces: only open/new/new-window stay (they supersede it).
+    const bool opening = pendingOpen_.has_value();
     for (QAction* action : actions()) {
         if (action == saveAction_ || action == undoAction_ || action == redoAction_
             || action == copyAction_ || action == cutAction_) {
+            if (opening) {
+                action->setEnabled(false);
+            }
             continue;  // gated above with their command state
         }
-        if (action == quickSizeAction_) {
+        if (action == openAction_ || action == newAction_ || action == newWindowAction_) {
+            action->setEnabled(!editorOwnsKeyboard);
+            continue;
+        }
+        if (action == quickSizeAction_ && !opening) {
             continue;  // Ctrl+W is context-sensitive: it opens the text-format
                        // popup while editing, so it must stay enabled.
         }
-        action->setEnabled(!editorOwnsKeyboard);
+        action->setEnabled(!editorOwnsKeyboard && !opening);
     }
     if (toolbar_ != nullptr) {
         toolbar_->SetAutoHideEnabled(settings_.autoHideToolbar);

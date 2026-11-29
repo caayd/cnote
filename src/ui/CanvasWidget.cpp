@@ -43,6 +43,7 @@
 #endif
 
 #include "latex/LatexEngine.h"
+#include "ui/ChromeStyleQt.h"
 #include "ui/SelectionMath.h"
 #include "text/InlineMath.h"
 #include "text/TextEditingQt.h"
@@ -2722,6 +2723,14 @@ std::size_t CanvasWidget::CachedTileCount() const {
 
 // --- painting --------------------------------------------------------------
 
+void CanvasWidget::SetLoadingLabel(const QString& label) {
+    if (loadingLabel_ == label) {
+        return;
+    }
+    loadingLabel_ = label;
+    update();
+}
+
 void CanvasWidget::paintEvent(QPaintEvent* event) {
     lastPaintSurfaceBytes_ = 0;
     lastLiveStrokePaintPoints_ = 0;
@@ -2743,6 +2752,14 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     } else {
         painter.fillRect(event->rect(), QColor::fromRgba(kCanvasBackdrop));
+    }
+    if (!loadingLabel_.isEmpty()) {
+        // A document is opening in the background: no page of the one it
+        // replaces, and no blank page that would flash before it.
+        painter.setFont(ChromeFont(14));
+        painter.setPen(ChromeColor(kChromeTextMuted));
+        painter.drawText(rect(), Qt::AlignCenter, loadingLabel_);
+        return;
     }
 
     const Document& document = controller_.DocumentRef();

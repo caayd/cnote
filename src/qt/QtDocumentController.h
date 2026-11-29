@@ -55,6 +55,9 @@ public:
     // Joins an existing session or adopts a new one, registering this view.
     void AttachSession(std::shared_ptr<ProjectSession> session);
     [[nodiscard]] bool OpenFile(const std::filesystem::path& path, std::string* error);
+    // Adopts a document LoadDocument produced (possibly on another thread) as
+    // this view's new session: OpenFile without the load.
+    void AttachLoadedDocument(Document document);
     void NewBlankDocument();
     // App-level fallback; does not resize existing pages or override project settings.
     void SetDefaultPageSize(float width, float height);
