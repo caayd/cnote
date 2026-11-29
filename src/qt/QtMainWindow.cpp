@@ -1165,16 +1165,28 @@ void QtMainWindow::RecordRecentPath(const std::filesystem::path& path) {
     const std::filesystem::path normalized = absoluteError ? path : absolute.lexically_normal();
 
     std::vector<std::filesystem::path>& recents = settings_.recentDocumentPaths;
-    recents.erase(
-        std::remove_if(recents.begin(), recents.end(), [&](const std::filesystem::path& candidate) {
-            return AppManager::PathsReferToSameFile(candidate, normalized);
-        }),
-        recents.end());
-    recents.insert(recents.begin(), normalized);
-    constexpr std::size_t kMaxRecentDocuments = 10;
-    if (recents.size() > kMaxRecentDocuments) {
-        recents.resize(kMaxRecentDocuments);
+    // The list is duplicate-free by construction: every record removes the
+    // same-file entries.  A path already at the head therefore reproduces the
+    // list exactly, so skip the alias scan, the settings write and the menu
+    // rebuild (PERF-064).
+    if (!recents.empty() && recents.front() == normalized) {
+        return;
     }
+
+    std::vector<std::filesystem::path> updated;
+    updated.reserve(std::min(recents.size() + 1U, settings::kMaxRecentDocuments));
+    updated.push_back(normalized);
+    for (const std::filesystem::path& candidate : recents) {
+        if (updated.size() >= settings::kMaxRecentDocuments) {
+            break;
+        }
+        if (AppManager::PathsReferToSameFile(candidate, normalized)) {
+            continue;
+        }
+        updated.push_back(candidate);
+    }
+    recents = std::move(updated);
+    ++recentSettingsWrites_;
     settingsStore_.Save(settings_);
     RefreshRecentMenu();
 }
@@ -1183,6 +1195,7 @@ void QtMainWindow::RefreshRecentMenu() {
     if (recentMenu_ == nullptr) {
         return;
     }
+    ++recentMenuRebuilds_;
     recentMenu_->clear();
     for (const std::filesystem::path& path : settings_.recentDocumentPaths) {
         const QString label = QFileInfo(QString::fromStdU16String(path.u16string())).fileName();

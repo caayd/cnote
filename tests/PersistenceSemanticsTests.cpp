@@ -1075,6 +1075,43 @@ void RecentDocumentsRoundTripAndRules() {
     Check(DirectoryEntries(dir).size() == 2U, "no temporary settings file is left behind");
 }
 
+// Reopening the file already at the head of the recent list must reproduce the
+// same list: no settings write and no menu rebuild (PERF-064).
+void RecentReopenSkipsWriteAndMenuRebuild() {
+    const std::filesystem::path dir = MakeTempDir("recent-reopen");
+    cnote::settings::SettingsStoreQt::OverrideSettingsPath(dir / "settings.ini");
+    const bool headless = cnote::qt::QtMainWindow::HeadlessModals();
+    cnote::qt::QtMainWindow::SetHeadlessModals(true);
+    const std::filesystem::path target = dir / "recent.cnote";
+    Check(cnote::ProjectFile::Save(MakeProject(u"recent"), target), "prepare the recent-file target");
+
+    cnote::AppManager manager;
+    cnote::qt::QtMainWindow window(manager);
+    const auto menuBefore = window.RecentMenuRebuildCount();
+    const auto writesBefore = window.RecentSettingsWriteCount();
+    Check(window.OpenPath(target), "open the project once");
+    const auto menuAfterFirst = window.RecentMenuRebuildCount();
+    const auto writesAfterFirst = window.RecentSettingsWriteCount();
+    Check(writesAfterFirst == writesBefore + 1U, "opening a file records one settings write");
+    Check(menuAfterFirst > menuBefore, "opening a file rebuilds the recent menu");
+
+    cnote::ResetPathEquivalenceCheckCount();
+    Check(window.OpenPath(target), "reopen the same project");
+    Check(window.OpenPath(dir / "." / "recent.cnote"), "reopen through a normalized spelling");
+    Check(window.RecentSettingsWriteCount() == writesAfterFirst,
+        "reopening the most recent file writes no settings");
+    Check(window.RecentMenuRebuildCount() == menuAfterFirst,
+        "reopening the most recent file rebuilds no menu");
+    Check(cnote::PathEquivalenceCheckCount() == 0U,
+        "reopening the most recent file performs no filesystem equivalence check");
+
+    const cnote::settings::Settings persisted = cnote::settings::SettingsStoreQt().Load();
+    Check(persisted.recentDocumentPaths.size() == 1U
+            && persisted.recentDocumentPaths.front() == target.lexically_normal(),
+        "the persisted recent list still holds exactly the reopened file");
+    cnote::qt::QtMainWindow::SetHeadlessModals(headless);
+}
+
 // --- close and autosave interplay --------------------------------------------
 
 // A modal dialog raised from a close handler must be answered from the test.
@@ -2501,6 +2538,7 @@ int main(int argc, char** argv) {
     PdfExportFailureKeepsDestination();
 
     RecentDocumentsRoundTripAndRules();
+    RecentReopenSkipsWriteAndMenuRebuild();
 
     FailedCloseSaveKeepsWindowAlive();
     SuccessfulCloseSavesAndCloses();
