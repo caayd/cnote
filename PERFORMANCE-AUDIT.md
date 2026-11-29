@@ -150,6 +150,24 @@ audit found are listed separately or noted on the finding that found them.
 
 - [ ] **Capture driver** (P3). Measure first.
   - **PERF-066 · P3 — Capture pays for intermediate images and per-step work.** `src/shell/CaptureDriver.cpp:356+,441–489,566–631` uses intermediate images, scans top levels without a grab, and allocates per typed character. Measure capture throughput before reusing render targets, cached per-step targets, or parsed key data. Keep the event-loop turns needed for deterministic frames.
+    **Measured; no code change (docs-only).** Timed with temporary `QElapsedTimer` counters around `Execute`, `GrabComposite`, the PNG save and `WindowAt` on `tools/fixtures/blank.cnote`, 1200×800 at scale 1, with a 200-step / 20-capture script (ten 20-step cycles; each had 2 drags, 3 clicks, 1 press, 4 key steps, one 11-character `type`, 2 waits of 20 ms and 2 captures), 7 runs on the shared dev box. Values are median [min–max] of the script run, first step to finish; five uninstrumented runs of the same script took 1.60–2.51 s of process wall time (the box was shared, so the ranges are wide).
+
+    | Part | ms |
+    | --- | ---: |
+    | Script run (200 steps, 20 captures) | 2309 [1695–3326] |
+    | All step execution | 945 [764–1088] |
+    | Event-loop turns between steps (deliberate) | 1247 [931–2251] |
+    | 20 capture steps | 800 [665–939] |
+    | · PNG encode and write | 749 [622–880] |
+    | · `window.grab()` | 33 [28–38] |
+    | · top-level scan and layer paint | 0.06 [0.05–0.06] |
+    | · `toImage()` | 0.002 [0.002–0.005] |
+    | · `convertToFormat()` | 0.006 [0.005–0.008] |
+    | `WindowAt` (720 calls) | 0.37 [0.26–0.65] |
+    | `QKeySequence::fromString` in `Execute` (40 key steps) | 0.65 [0.57–2.71] |
+    | Type shaping (110 characters) | 0.10 [0.07–0.13] |
+
+    End to end the script writes its 20 captures in 1.7–3.3 s (6–12 captures/s); the capture steps themselves sustain 21–30 captures/s, and PNG encoding is 93–94% of each one. The grab pixmap already has `QImage::Format_ARGB32_Premultiplied`, the target format, so `toImage()` only shares its pixels and `convertToFormat()` returns the same image: the intermediate-image premise does not hold on this platform, and the 20 captures spent 0.008 ms in both calls. The top-level scan, key re-parsing and per-character shaping together cost at most 3.5 ms (1.16 ms median, 0.05% of the run); caching targets, pre-parsing keys and avoiding those allocations cannot change capture throughput. The remaining time is the PNG file the script asked for and the deliberately retained event-loop turns that keep frames deterministic. A second size (1400×960, scale 1.75) is capture-bound the same way: five quiet runs took 2.97–3.31 s of process wall time for 20 captures, with about 1 ms of bookkeeping, so the decision holds as pixels and output bytes grow. Captures were byte-identical across runs (SHA-256 of all 20 PNGs at both sizes), including with the timing build.
 - [ ] **CI workflows** (P3). Workflow hygiene with no effect on tests.
   - **PERF-067 · P3 — Package runs build tests and stage an unused install.** `.github/workflows/package.yml:81–98,148–166` builds `all`, installs to `stage/`, then CPack installs again; nothing reads `stage/`, though the header comment (`:8–11`) presents it as part of the packaging sequence, so it may be a deliberate install-rule check. Build `--target cnote`, keep or drop the stage install as an explicit choice (updating the header), and align Linux dependency setup with CI while retaining artifact verification.
   - **PERF-068 · P3 — Superseded CI builds continue and repeat cold work.** `.github/workflows/ci.yml:31–38,107–125,175–189` has no run cancellation or compiler cache; Qt is already cached (`cache: true`), but PDFium is downloaded and verified on every run. Cancel superseded PR runs, and cache compiler outputs and the PDFium SDK with toolchain/digest keys. Preserve the shipping static build and validation.
