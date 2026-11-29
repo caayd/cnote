@@ -1672,6 +1672,83 @@ int main(int argc, char** argv) {
         Check(asyncCanvas.CachedSurfaceCount() >= below + 1U,
             "the page below the viewport was rendered ahead of the scroll");
     }
+    // (n) A stroke committed while its page's tiles are still on the render
+    // worker: the commit renders nothing inline, the stroke stays on screen
+    // (drawn from the stroke itself over the placeholder), and once the tiles
+    // land the frame matches an inline render, with no double-drawn ink.
+    {
+        cnote::AppManager inkManager;
+        cnote::qt::QtDocumentController inkController(inkManager);
+        inkController.NewBlankDocument();
+        ui::CanvasWidget canvas(inkController);
+        QObject::connect(&inkController, &cnote::qt::QtDocumentController::SessionChanged, &canvas,
+            [&canvas]() { canvas.NotifyDocumentChanged(); });
+        canvas.SetBackgroundRendering(true);
+        canvas.SetTool(ui::Tool::Draw);
+        canvas.resize(1200, 900);
+        canvas.SetZoom(ui::CanvasWidget::kMaxZoom);
+        canvas.CenterOnPage(0);
+        canvas.show();
+        // Paints synchronously and queues the tiles; finished renders are only
+        // applied by the event loop, which this block does not run until the
+        // stroke is committed.
+        static_cast<void>(canvas.grab());
+        const QPointF middle = QRectF(canvas.rect()).center();
+        const QPointF from = middle + QPointF(-300.0, 0.0);
+        const QPointF to = middle + QPointF(300.0, 0.0);
+        SendMouse(canvas, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        SendMouse(canvas, QEvent::MouseMove, middle, Qt::NoButton, Qt::LeftButton);
+        SendMouse(canvas, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        SendMouse(canvas, QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        Check(inkController.DocumentRef().PageAt(0).strokes.size() == 1U, "committed-ink probe: the stroke committed");
+        Check(canvas.PendingRenderCount() > 0U, "committed-ink probe: the page's tiles are still pending");
+        const std::uint64_t rendersBefore = canvas.SurfaceRenderCount();
+        const QImage committedFrame = canvas.grab().toImage();
+        Check(canvas.SurfaceRenderCount() == rendersBefore, "a stroke committed over pending tiles renders nothing inline");
+        const auto inkNear = [](const QImage& image, QPoint centre) {
+            int ink = 0;
+            for (int y = centre.y() - 6; y <= centre.y() + 6; ++y) {
+                for (int x = centre.x() - 6; x <= centre.x() + 6; ++x) {
+                    ink += image.rect().contains(x, y) && qGray(image.pixel(x, y)) < 160 ? 1 : 0;
+                }
+            }
+            return ink;
+        };
+        const qreal dpr = committedFrame.devicePixelRatio();
+        const QPoint probe = (middle * dpr).toPoint();
+        std::printf("COMMITTED-INK ink=%d pending=%zu\n", inkNear(committedFrame, probe), canvas.PendingRenderCount());
+        Check(inkNear(committedFrame, probe) > 0, "the committed stroke stays visible while its tiles render");
+        // Undo takes the stroke off the page: its ink goes with it at once,
+        // and redo brings the stroke back through the page's own raster.
+        Check(inkController.Undo(), "committed-ink probe: the stroke undoes");
+        Check(inkNear(canvas.grab().toImage(), probe) == 0, "an undone stroke leaves no committed ink behind");
+        Check(inkController.Redo(), "committed-ink probe: the stroke redoes");
+        Check(inkNear(canvas.grab().toImage(), probe) > 0, "a redone stroke shows again");
+
+        canvas.FinishPendingRenders();
+        canvas.repaint();
+        canvas.FinishPendingRenders();
+        const QImage settledFrame = canvas.grab().toImage();
+        ui::CanvasWidget reference(inkController);
+        reference.resize(1200, 900);
+        reference.show();
+        reference.SetZoom(ui::CanvasWidget::kMaxZoom);
+        reference.CenterOnPage(0);
+        Pump(300);
+        reference.repaint();
+        const QImage referenceFrame = reference.grab().toImage();
+        int differing = 0;
+        if (settledFrame.size() == referenceFrame.size()) {
+            for (int y = 0; y < settledFrame.height(); ++y) {
+                for (int x = 0; x < settledFrame.width(); ++x) {
+                    differing += settledFrame.pixel(x, y) != referenceFrame.pixel(x, y) ? 1 : 0;
+                }
+            }
+        }
+        std::printf("COMMITTED-INK settled differing=%d\n", differing);
+        Check(settledFrame.size() == referenceFrame.size() && differing == 0,
+            "once the tiles land, the stroke is drawn exactly once");
+    }
     {
         cnote::AppManager nearbyManager;
         cnote::qt::QtDocumentController nearbyController(nearbyManager);

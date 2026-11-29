@@ -607,6 +607,10 @@ private:
     // Blits a cached entry 1:1 in device pixels (full image or visible tiles).
     // The 1:1 rules are documented at the definition.
     bool BlitSurface(QPainter& painter, const CanvasPageView& view, const SurfaceEntry& entry, const QRect& clip);
+    // Strokes committed while their page's rasters were still on the render
+    // worker (rendered without them): painted from the strokes where no fresh
+    // raster shows them, and dropped once one does or they leave the page.
+    void PaintCommittedInk(QPainter& painter, const CanvasPageView& view, const Page& page);
     // Bounded page region, rendered with the gesture's selection excluded, used
     // when no committed raster or patch can be reused.
     void EnsureGestureFallback(const CanvasPageView& view, const Page& page, const QRect& clip);
@@ -1247,6 +1251,8 @@ private:
     void ApplyRenderResults();
     std::vector<PageSnapshot> pageSnapshots_ {};
     std::vector<PendingRender> pendingRenders_ {};
+    // PaintCommittedInk's strokes per page, in commit order.
+    std::unordered_map<std::size_t, std::vector<Stroke>> committedInk_ {};
     // Last member: destroyed first, so its worker stops before anything a job
     // result could be applied to.
     std::unique_ptr<PageRenderQueue> renderQueue_ {};
