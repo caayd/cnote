@@ -368,7 +368,6 @@ private:
     void NotifySessionChanged(bool originating, const HistoryAction* appliedAction = nullptr,
         bool appliedUndo = false);
     void RebuildPdfBackground();
-    [[nodiscard]] std::uint64_t NextObjectId() const;
     [[nodiscard]] Page* PageAt(std::size_t pageIndex);
     [[nodiscard]] const Page* PageAt(std::size_t pageIndex) const;
     // Ends every transient interaction before the shared document changes under

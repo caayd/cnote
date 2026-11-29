@@ -146,6 +146,49 @@ struct ProjectSession {
         }
     }
 
+    // Highest text/LaTeX object ID this session has issued or observed.  IDs
+    // name history targets (the reducer finds objects by ID), so they are never
+    // reused: undoing an object or cutting its page leaves an ID that a later
+    // redo/undo still restores.  One mark per session, so every view sharing it
+    // allocates from the same sequence.
+    std::uint64_t objectIdHighWater = 0;
+    // False until the document's existing IDs are scanned; a high-water mark
+    // of 0 is legitimate (a blank document), so it cannot double as the flag.
+    bool objectIdsSeeded = false;
+
+    // Next text/LaTeX object ID: O(1) after the one-time document scan, so
+    // pasting N objects does O(N) ID work instead of N full-document scans.
+    [[nodiscard]] std::uint64_t AllocateObjectId() {
+        SeedObjectIds();
+        return ++objectIdHighWater;
+    }
+
+    // Keeps the mark ahead of an ID that arrives without allocation: pages
+    // pasted from another session's clipboard carry that session's IDs.
+    void NoteObjectId(std::uint64_t id) {
+        objectIdHighWater = std::max(objectIdHighWater, id);
+    }
+
+    // Records every ID already in the document.  Called by the first view to
+    // attach (the document is loaded or created before then), so IDs on a page
+    // that is later cut are already above the mark.  Monotonic and idempotent:
+    // seeding after some allocation can only raise the mark.
+    void SeedObjectIds() {
+        if (objectIdsSeeded) {
+            return;
+        }
+        for (std::size_t pageIndex = 0; pageIndex < document.PageCount(); ++pageIndex) {
+            const Page& page = document.PageAt(pageIndex);
+            for (const PageText& text : page.texts) {
+                NoteObjectId(text.id);
+            }
+            for (const PageLatex& latex : page.latexes) {
+                NoteObjectId(latex.id);
+            }
+        }
+        objectIdsSeeded = true;
+    }
+
 private:
     // Drops revisions whose epoch is no longer one of the document's pages.
     // Runs only when stale entries accumulate, never per gesture sample.

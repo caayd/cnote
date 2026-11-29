@@ -320,6 +320,12 @@ void QtDocumentController::AttachSession(std::shared_ptr<ProjectSession> session
     AbortTransientState();
     manager_.UnregisterView(this);
     session_ = std::move(session);
+    // Seed the session's object-ID mark from the document it was created or
+    // loaded with, before any edit can remove an ID-bearing page or object.
+    // A second view joining the session is a no-op (the mark only grows).
+    if (session_ != nullptr) {
+        session_->SeedObjectIds();
+    }
     // A replaced session may have just released the previous document's PDF
     // sources. Close their cached handles now (before the bytes go away) rather
     // than waiting for the next PDF operation.
@@ -857,22 +863,6 @@ const Page* QtDocumentController::PageAt(std::size_t pageIndex) const {
     return &session_->document.PageAt(pageIndex);
 }
 
-std::uint64_t QtDocumentController::NextObjectId() const {
-    std::uint64_t next = 1;
-    if (session_ != nullptr) {
-        for (std::size_t pageIndex = 0; pageIndex < session_->document.PageCount(); ++pageIndex) {
-            const Page& page = session_->document.PageAt(pageIndex);
-            for (const PageText& text : page.texts) {
-                next = std::max(next, text.id + 1U);
-            }
-            for (const PageLatex& latex : page.latexes) {
-                next = std::max(next, latex.id + 1U);
-            }
-        }
-    }
-    return next;
-}
-
 // --- strokes ----------------------------------------------------------------
 
 namespace {
@@ -1015,7 +1005,7 @@ std::size_t QtDocumentController::AddTextObject(std::size_t pageIndex, Vec2 topL
     }
 
     PageText text;
-    text.id = NextObjectId();
+    text.id = session_->AllocateObjectId();
     text.x = topLeft.x;
     text.y = topLeft.y;
     text.width = width > 0.0f ? std::max(kMinTextWidth, width) : 0.0f;
@@ -1049,7 +1039,7 @@ std::size_t QtDocumentController::AddLatexObject(std::size_t pageIndex, Vec2 top
     }
 
     PageLatex latex;
-    latex.id = NextObjectId();
+    latex.id = session_->AllocateObjectId();
     latex.x = topLeft.x;
     latex.y = topLeft.y;
     latex.fontSize = fontSize;
@@ -1882,7 +1872,7 @@ bool QtDocumentController::CloneSelection(std::size_t pageIndex) {
             continue;
         }
         PageText clone = page->texts[index];
-        clone.id = NextObjectId();
+        clone.id = session_->AllocateObjectId();
         clones.texts.push_back(page->texts.size());
         gesture_->insertedTexts.insert(clones.texts.back());
         page->texts.push_back(std::move(clone));
@@ -1892,7 +1882,7 @@ bool QtDocumentController::CloneSelection(std::size_t pageIndex) {
             continue;
         }
         PageLatex clone = page->latexes[index];
-        clone.id = NextObjectId();
+        clone.id = session_->AllocateObjectId();
         clones.latexes.push_back(page->latexes.size());
         gesture_->insertedLatexes.insert(clones.latexes.back());
         page->latexes.push_back(std::move(clone));
@@ -2370,16 +2360,33 @@ std::optional<std::size_t> QtDocumentController::PastePages(std::size_t index) {
     }
     Document& document = session_->document;
     const std::size_t insertIndex = std::min(index + 1U, document.PageCount());
+    // The clipboard belongs to AppManager and must survive the paste, so the
+    // document and the history each take their own copy; reading it by
+    // reference only removes the intermediate copy of every page.
+    const std::vector<Page>& clipboard = manager_.ClipboardPages();
 
-    const std::vector<Page> pasted = manager_.ClipboardPages();
-    for (std::size_t offset = 0; offset < pasted.size(); ++offset) {
-        document.InsertPage(insertIndex + offset, pasted[offset]);
+    std::vector<std::size_t> positions(clipboard.size());
+    std::iota(positions.begin(), positions.end(), insertIndex);
+    if (!document.InsertPages(positions, clipboard)) {
+        return std::nullopt;
+    }
+    // Pages pasted from another session carry its text/LaTeX IDs; keeping this
+    // session's mark above them makes a later allocation unable to collide
+    // with an object the paste's history can restore.
+    for (const Page& page : clipboard) {
+        for (const PageText& text : page.texts) {
+            session_->NoteObjectId(text.id);
+        }
+        for (const PageLatex& latex : page.latexes) {
+            session_->NoteObjectId(latex.id);
+        }
     }
 
-    // Same per-page index shift as InsertPages.
+    // Same per-page index shift as InsertPages.  The history owns its snapshot
+    // because a later copy or cut replaces the clipboard.
     HistoryAction action {};
     action.type = HistoryActionType::AddPages;
-    action.pages = pasted;
+    action.pages = clipboard;
     action.index = insertIndex;
     ApplySelectionChange(action, false);
     RecordCommit(std::move(action));
@@ -2769,6 +2776,25 @@ bool QtDocumentController::PastePayload(
     // text/LaTeX ids across undo and redo.
     PageObjectSet after {};
     ui::PageSelection pasted {};
+    // The payload lands in the page and, as the recorded insertion delta, in
+    // the history.  Reserving both sides once keeps the appends from
+    // reallocating (and moving) the growing object vectors per object.
+    page.strokes.reserve(page.strokes.size() + data.strokes.size());
+    page.images.reserve(page.images.size() + data.images.size());
+    page.texts.reserve(page.texts.size() + data.texts.size());
+    page.latexes.reserve(page.latexes.size() + data.latexes.size());
+    pasted.strokes.reserve(data.strokes.size());
+    pasted.images.reserve(data.images.size());
+    pasted.texts.reserve(data.texts.size());
+    pasted.latexes.reserve(data.latexes.size());
+    after.strokeIndices.reserve(data.strokes.size());
+    after.imageIndices.reserve(data.images.size());
+    after.textIndices.reserve(data.texts.size());
+    after.latexIndices.reserve(data.latexes.size());
+    after.strokes.reserve(data.strokes.size());
+    after.images.reserve(data.images.size());
+    after.texts.reserve(data.texts.size());
+    after.latexes.reserve(data.latexes.size());
     for (const Stroke& source : data.strokes) {
         Stroke stroke = source;
         ui::TranslateStrokePoints(stroke, Vec2 { deltaX, deltaY });
@@ -2779,7 +2805,7 @@ bool QtDocumentController::PastePayload(
     }
     for (const PageText& source : data.texts) {
         PageText text = source;
-        text.id = NextObjectId();
+        text.id = session_->AllocateObjectId();
         text.x += deltaX;
         text.y += deltaY;
         pasted.texts.push_back(page.texts.size());
@@ -2789,7 +2815,7 @@ bool QtDocumentController::PastePayload(
     }
     for (const PageLatex& source : data.latexes) {
         PageLatex latex = source;
-        latex.id = NextObjectId();
+        latex.id = session_->AllocateObjectId();
         latex.x += deltaX;
         latex.y += deltaY;
         pasted.latexes.push_back(page.latexes.size());
