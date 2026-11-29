@@ -16,7 +16,9 @@ namespace cnote::ui {
 // mouse draws the same comet as a 125 Hz pen and keeps every report for a
 // smooth outline.  While the drag lasts its head keeps the full radius, so a
 // resting eraser still shows its swept disc; after release the whole trail
-// decays away.  Pure geometry over caller-supplied millisecond timestamps.
+// decays away.  Pure geometry over caller-supplied millisecond timestamps; a
+// report older than the newest sample is clamped to it, so out-of-order device
+// timestamps keep the history sorted and bounded.
 class EraserTrail {
 public:
     static constexpr std::int64_t kDecayMs = 200;

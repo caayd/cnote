@@ -49,17 +49,21 @@ void EraserTrail::Add(Vec2 point, std::int64_t nowMs) {
     if (Vec2Equal(filtered, last)) {
         return;
     }
+    // Pen and touch timestamps can arrive out of order across devices; clamping
+    // an older report to the newest sample keeps the history sorted so the
+    // fresh cursor below never rewinds.
+    const std::int64_t time = std::max(nowMs, trail.samples.back().time);
     const std::size_t capacity = trail.samples.capacity();
     if (trail.samples.size() == capacity && trail.first > 0U) {
         Compact(trail);
     }
-    trail.samples.push_back(Sample { filtered, nowMs });
+    trail.samples.push_back(Sample { filtered, time });
     if (trail.samples.capacity() != capacity) {
         ++frameBufferGrowths_;
     }
-    // Timestamps from the caller are nondecreasing, so samples whose age
-    // reaches kTaperMs form a prefix and the fresh cursor only moves forward.
-    while (trail.fresh + 1U < trail.samples.size() && nowMs - trail.samples[trail.fresh].time >= kTaperMs) {
+    // Sorted timestamps make samples whose age reaches kTaperMs a prefix, so
+    // the fresh cursor only moves forward.
+    while (trail.fresh + 1U < trail.samples.size() && time - trail.samples[trail.fresh].time >= kTaperMs) {
         ++trail.fresh;
     }
     // Samples kTaperMs behind the newest are drawn with no radius forever;

@@ -364,6 +364,94 @@ int main() {
         Check(same, "concurrent decaying and live trails match the pre-PERF-026 trail exactly");
     }
 
+    // A backdated report (pen and touch timestamps can arrive out of order
+    // across devices) must not rewind the history: an older time is clamped to
+    // the newest sample's time.  The old trim kept a different set for it, so
+    // this asserts the trail stays well formed and bounded, and that the
+    // reports behave exactly like their clamped, sorted sequence.
+    {
+        constexpr float kOutOfOrderRadius = 18.0f;
+        std::vector<RecordedSample> reports;
+        std::vector<RecordedSample> clamped;
+        std::int64_t raw = 1000;
+        std::int64_t newest = raw;
+        int backdated = 0;
+        for (int index = 0; index < 600; ++index) {
+            const std::int64_t ordered = 1000 + (2 * static_cast<std::int64_t>(index));
+            raw = ordered;
+            if (index % 4 == 1) {
+                raw -= 30;   // a late report from another device
+            }
+            if (index % 9 == 7) {
+                raw -= 3;
+            }
+            const cnote::Vec2 position { 100.0f + (2.0f * static_cast<float>(index)),
+                200.0f + (4.0f * static_cast<float>(index % 24)) };
+            reports.push_back(RecordedSample { position, raw });
+            if (!clamped.empty() && raw < clamped.back().time) {
+                ++backdated;
+            }
+            newest = std::max(newest, raw);
+            clamped.push_back(RecordedSample { position, newest });
+        }
+
+        EraserTrail trail;
+        cnote::InkOutline outline;
+        trail.Begin(reports.front().position, reports.front().time, kOutOfOrderRadius);
+        for (std::size_t index = 1; index < reports.size(); ++index) {
+            trail.Add(reports[index].position, reports[index].time);
+        }
+        bool wellFormed = true;
+        std::size_t maxVertices = 0;
+        for (std::int64_t now = clamped.front().time + 16; now <= clamped.back().time; now += 16) {
+            float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+            const bool any = trail.Bounds(now, &left, &top, &right, &bottom);
+            outline.vertices.clear();
+            outline.polygonEnds.clear();
+            trail.AppendOutline(now, 0.25f, outline);
+            std::uint32_t previous = 0;
+            for (const std::uint32_t end : outline.polygonEnds) {
+                wellFormed = wellFormed && end >= previous && end <= outline.vertices.size();
+                previous = end;
+            }
+            for (const cnote::Vec2& vertex : outline.vertices) {
+                wellFormed = wellFormed && std::isfinite(vertex.x) && std::isfinite(vertex.y);
+            }
+            if (any) {
+                wellFormed = wellFormed && std::isfinite(left) && std::isfinite(top) && std::isfinite(right)
+                    && std::isfinite(bottom) && left <= right && top <= bottom;
+            } else {
+                wellFormed = wellFormed && outline.polygonEnds.empty();
+            }
+            maxVertices = std::max(maxVertices, outline.vertices.size());
+        }
+        Check(wellFormed && backdated > 0 && maxVertices > 500 && maxVertices < 4000,
+            "out-of-order reports keep the live trail well formed and bounded (backdated="
+                + std::to_string(backdated) + " vertices=" + std::to_string(maxVertices) + ")");
+        // The clamp has to be exactly "older than the newest sample": the
+        // reports fed out of order must draw what the same reports do when a
+        // sorted caller supplies them, which the frozen reference implements.
+        ReferenceTrail reference;
+        cnote::InkOutline referenceOutline;
+        reference.Begin(clamped.front().position, clamped.front().time, kOutOfOrderRadius);
+        for (std::size_t index = 1; index < clamped.size(); ++index) {
+            reference.Add(clamped[index].position, clamped[index].time);
+        }
+        bool same = true;
+        for (std::int64_t now = clamped.front().time + 16; now <= clamped.back().time; now += 16) {
+            same = CompareFrame(reference, trail, referenceOutline, outline, now) && same;
+        }
+        Check(same, "out-of-order reports draw exactly what their clamped, sorted times draw");
+        trail.End();
+        for (std::int64_t now = clamped.back().time; now <= clamped.back().time + EraserTrail::kDecayMs + 64; now += 16) {
+            outline.vertices.clear();
+            outline.polygonEnds.clear();
+            trail.AppendOutline(now, 0.25f, outline);
+        }
+        Check(!trail.Visible(clamped.back().time + EraserTrail::kDecayMs) && outline.polygonEnds.empty(),
+            "an out-of-order trail decays away like a sorted one");
+    }
+
     // Steady state (PERF-026): a long 1 kHz drag painted at 60 Hz must stop
     // growing the sample history, the centerline scratch and the caller's
     // outline, so a frame allocates nothing.
