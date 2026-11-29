@@ -7,6 +7,7 @@
 #include <string>
 
 #include <array>
+#include <cstdint>
 
 #include <QMainWindow>
 #include <QPoint>
@@ -81,6 +82,9 @@ public:
 
     [[nodiscard]] ui::CanvasWidget* Canvas() const { return canvas_; }
     [[nodiscard]] QtDocumentController& Controller() { return controller_; }
+    // Test instrumentation: completed chrome geometry passes
+    // (UpdateChromeGeometry), one per geometry notification.
+    [[nodiscard]] std::uint64_t ChromeGeometryPassCount() const { return chromeGeometryPasses_; }
 
 public slots:
     void OpenFileDialog();
@@ -251,6 +255,7 @@ private:
     QWidget* content_ = nullptr;
     QVBoxLayout* contentLayout_ = nullptr;
     int reservedTop_ = -1;
+    std::uint64_t chromeGeometryPasses_ = 0;
     QAction* saveAction_ = nullptr;
     QAction* exportAction_ = nullptr;
     QAction* newAction_ = nullptr;

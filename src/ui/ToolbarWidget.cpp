@@ -877,17 +877,45 @@ public:
     }
 
     void Configure(const QRect& hostClientRect) {
+        // PositionOverlays runs on every reveal tick, host resize and frame
+        // change; only a real change may reposition or repaint the overlay
+        // (PERF-041).  The layout also depends on the band height while the
+        // wheel is open across a maximize toggle.
+        const qreal toolbarHeight = qt::ToolbarHeight(owner_->maximized_);
+        if (geometry() == hostClientRect) {
+            if (toolbarHeight == configuredToolbarHeight_) {
+                return;
+            }
+            configuredToolbarHeight_ = toolbarHeight;
+            update();
+            return;
+        }
+        configuredToolbarHeight_ = toolbarHeight;
         setGeometry(hostClientRect);
         update();
     }
 
     void SetEntries(const std::vector<std::uint32_t>& palette, const std::vector<settings::Tool>& tools, std::size_t colorIndex, bool zoomPresetMode, const std::array<float, settings::kZoomPresetCount>& zoomPresets) {
+        // The centre zoom toggle also follows wheelTools, which the displayed
+        // `tools` list excludes, so track it in the configuration as well.
+        const bool hasZoomEntry = HasZoomEntry();
+        if (palette_ == palette && tools_ == tools && colorIndex_ == colorIndex
+            && zoomPresetMode_ == zoomPresetMode && zoomPresets_ == zoomPresets
+            && hasZoomEntry == hasZoomEntry_) {
+            return;
+        }
+        // The entry count changes the wheel's radius and clamped centre, so a
+        // change must repaint the shape it showed as well as the new one; a
+        // plain update() would repaint the overlay's full host rect instead
+        // (the whole canvas under it).
+        const QRect previousRegion = WheelRegion();
         palette_ = palette;
         tools_ = tools;
         colorIndex_ = colorIndex;
         zoomPresetMode_ = zoomPresetMode;
         zoomPresets_ = zoomPresets;
-        update();
+        hasZoomEntry_ = hasZoomEntry;
+        update(WheelRegion().united(previousRegion));
     }
 
     [[nodiscard]] bool ZoomPresetMode() const { return zoomPresetMode_; }
@@ -1026,9 +1054,9 @@ protected:
         const bool centerHit = delta.manhattanLength() >= 0.0
             && (delta.x() * delta.x() + delta.y() * delta.y()) < layout.innerRadius * layout.innerRadius;
         if (centerHit && HasZoomEntry()) {
-            zoomPresetMode_ = !zoomPresetMode_;
-            owner_->OnWheelZoomModeChanged(zoomPresetMode_);
-            update();
+            // Let SetEntries apply the mode: toggling it here first would make
+            // the equality guard see "unchanged" and skip the repaint.
+            owner_->OnWheelZoomModeChanged(!zoomPresetMode_);
             return;
         }
         if (zoomPresetMode_) {
@@ -1346,16 +1374,23 @@ private:
         UpdateWheel();
     }
 
+    // Bounds of everything the wheel paints: the ring, the hovered slice's
+    // lift and shadow, the selected tab and antialiasing.  Local changes
+    // repaint this instead of the overlay's full host rect.
+    [[nodiscard]] QRect WheelRegion() const {
+        const qt::PaletteWheelLayout layout = BuildLayout();
+        const qreal reach = layout.outerRadius + qt::PaletteWheelHoverOffset() + qt::PaletteWheelHoverGrow()
+            + std::max(ShadowSpread(1.0) + ShadowDrop(1.0), kPaletteWheelTabGapDip + kPaletteWheelTabWidthDip)
+            + 2.0;  // antialiasing
+        return QRectF(layout.center.x() - reach, layout.center.y() - reach, reach * 2.0, reach * 2.0).toAlignedRect();
+    }
+
     // The overlay spans the host client rect so an outside click closes the
     // wheel, but only the wheel itself changes while it animates.  A bare
     // update() would make every widget under this translucent overlay (the
     // whole canvas) repaint each frame.
     void UpdateWheel() {
-        const qt::PaletteWheelLayout layout = BuildLayout();
-        const qreal reach = layout.outerRadius + qt::PaletteWheelHoverOffset() + qt::PaletteWheelHoverGrow()
-            + std::max(ShadowSpread(1.0) + ShadowDrop(1.0), kPaletteWheelTabGapDip + kPaletteWheelTabWidthDip)
-            + 2.0;  // antialiasing
-        update(QRectF(layout.center.x() - reach, layout.center.y() - reach, reach * 2.0, reach * 2.0).toAlignedRect());
+        update(WheelRegion());
     }
 
     // Reference isColorEntry / selected (App.cpp:6847-6856).
@@ -1411,6 +1446,8 @@ private:
     std::size_t colorIndex_ = 0;
     bool zoomPresetMode_ = false;
     std::array<float, settings::kZoomPresetCount> zoomPresets_ {};
+    bool hasZoomEntry_ = false;
+    qreal configuredToolbarHeight_ = -1.0;
     QTimer animationTimer_ {};
     QElapsedTimer animationClock_ {};
     qreal openProgress_ = 1.0;

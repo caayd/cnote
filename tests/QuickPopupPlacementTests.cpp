@@ -19,6 +19,7 @@
 // cursor -> anchor resolution -> layout -> widget geometry.
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -29,6 +30,7 @@
 
 #include <QApplication>
 #include <QCursor>
+#include <QElapsedTimer>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
@@ -302,6 +304,46 @@ void QuickSizeReplacesOpenOverlays() {
     Check(!harness.toolbar->AnyOverlayVisible(), "overlay replacement: the second Ctrl+W closes everything");
 }
 
+// PERF-042: a reveal frame moves the band and must run one chrome geometry
+// pass, not a geometry pass plus a second one from the reveal-progress signal.
+// The window counter is compared with the progress notifications the same
+// animation emits (one per tick), so a duplicated dispatch doubles the passes.
+void RevealRunsOneChromeGeometryPassPerTick() {
+    Harness harness(QSize(1200, 800));
+    cnote::ui::ToolbarWidget* toolbar = harness.toolbar;
+    Check(toolbar != nullptr, "reveal: toolbar exists");
+    if (toolbar == nullptr) {
+        return;
+    }
+
+    toolbar->SetAutoHideEnabled(true);
+    Check(toolbar->RevealProgress() <= 0.001, "reveal: enabling auto-hide parks the band");
+    QApplication::processEvents();
+
+    int progressNotifications = 0;
+    QObject::connect(toolbar, &cnote::ui::ToolbarWidget::RevealProgressChanged, toolbar,
+        [&progressNotifications](qreal) { ++progressNotifications; });
+    const std::uint64_t passesBefore = harness.window->ChromeGeometryPassCount();
+
+    toolbar->UpdateAutoHideForCursor(QPointF(100.0, 4.0), false);
+    QElapsedTimer timer;
+    timer.start();
+    while (toolbar->RevealProgress() < 0.999 && timer.elapsed() < 2000) {
+        QTest::qWait(5);
+    }
+    QApplication::processEvents();
+    Check(toolbar->RevealProgress() >= 0.999, "reveal: animation completes");
+
+    const std::uint64_t passes = harness.window->ChromeGeometryPassCount() - passesBefore;
+    Check(progressNotifications > 0, "reveal: the animation emitted progress updates");
+    Check(passes > 0, "reveal: the window ran chrome geometry passes");
+    Check(passes <= static_cast<std::uint64_t>(progressNotifications),
+        "reveal: one chrome geometry pass per tick (got " + std::to_string(passes)
+            + " for " + std::to_string(progressNotifications) + " ticks)");
+    std::printf("INFO  chrome geometry passes during reveal: %llu for %d ticks\n",
+        static_cast<unsigned long long>(passes), progressNotifications);
+}
+
 std::filesystem::path MakeTempDir(const std::string& name) {
     std::error_code error;
     const std::filesystem::path dir =
@@ -337,6 +379,7 @@ int main(int argc, char** argv) {
     PopupFollowsCursor(QSize(420, 500), "compact");
     PopupTracksLargerBrushPreview();
     QuickSizeReplacesOpenOverlays();
+    RevealRunsOneChromeGeometryPassPerTick();
     FallbackAnchorScalesWithDpr();
     SliderDragTracksPointer();
 
