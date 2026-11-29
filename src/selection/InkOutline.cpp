@@ -114,6 +114,29 @@ struct Segment {
     bool tangent = false;  // false: one end's disc contains the other
 };
 
+// The external-tangent segment between two discs.  Recomputed per consumer
+// instead of stored: an outline needs each segment at most three times, which
+// is cheaper than allocating the array on every call.
+Segment MakeSegment(Vec2 a, Vec2 b, float ra, float rb) {
+    Segment segment;
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float distance = std::sqrt((dx * dx) + (dy * dy));
+    segment.u = Vec2 { dx / distance, dy / distance };
+    segment.tangent = distance > std::abs(ra - rb) + 1e-6f;
+    if (!segment.tangent) {
+        return segment;
+    }
+    // The outward normal w of an external tangent satisfies
+    // w . (b - a) = ra - rb, so w = u*s +/- n*c.
+    const Vec2 n { -segment.u.y, segment.u.x };
+    const float s = (ra - rb) / distance;
+    const float c = std::sqrt(std::max(0.0f, 1.0f - (s * s)));
+    segment.w1 = Vec2 { (segment.u.x * s) + (n.x * c), (segment.u.y * s) + (n.y * c) };
+    segment.w2 = Vec2 { (segment.u.x * s) - (n.x * c), (segment.u.y * s) - (n.y * c) };
+    return segment;
+}
+
 }  // namespace
 
 float InkWidthFactor(float pressure) {
@@ -166,30 +189,17 @@ void AppendInkOutline(InkOutline& outline, const InkCenterline& centerline, floa
         return;
     }
 
-    std::vector<Segment> segments(count - 1U);
     for (std::size_t i = 0; i + 1U < count; ++i) {
         const Vec2 a = points[i];
         const Vec2 b = points[i + 1U];
         const float ra = radii[i];
         const float rb = radii[i + 1U];
-        const float dx = b.x - a.x;
-        const float dy = b.y - a.y;
-        const float distance = std::sqrt((dx * dx) + (dy * dy));
-        Segment& segment = segments[i];
-        segment.u = Vec2 { dx / distance, dy / distance };
-        segment.tangent = distance > std::abs(ra - rb) + 1e-6f;
+        const Segment segment = MakeSegment(a, b, ra, rb);
         if (!segment.tangent) {
             // One disc holds the other: the larger disc is the whole piece.
             AppendDisc(outline, ra >= rb ? a : b, std::max(ra, rb), tolerance);
             continue;
         }
-        // The outward normal w of an external tangent satisfies
-        // w . (b - a) = ra - rb, so w = u*s +/- n*c.
-        const Vec2 n { -segment.u.y, segment.u.x };
-        const float s = (ra - rb) / distance;
-        const float c = std::sqrt(std::max(0.0f, 1.0f - (s * s)));
-        segment.w1 = Vec2 { (segment.u.x * s) + (n.x * c), (segment.u.y * s) + (n.y * c) };
-        segment.w2 = Vec2 { (segment.u.x * s) - (n.x * c), (segment.u.y * s) - (n.y * c) };
         const std::size_t begin = outline.vertices.size();
         outline.vertices.push_back(Vec2 { a.x + (ra * segment.w1.x), a.y + (ra * segment.w1.y) });
         outline.vertices.push_back(Vec2 { b.x + (rb * segment.w1.x), b.y + (rb * segment.w1.y) });
@@ -199,14 +209,14 @@ void AppendInkOutline(InkOutline& outline, const InkCenterline& centerline, floa
     }
 
     // Caps: the arc between the end tangents around the outside of the end.
-    const Segment& first = segments.front();
+    const Segment first = MakeSegment(points.front(), points[1U], radii.front(), radii[1U]);
     if (first.tangent) {
         AppendCap(outline, points.front(), radii.front(), first.w1, first.w2, Vec2 { -first.u.x, -first.u.y }, tolerance);
         AppendHub(outline, points.front(), radii.front(), first.w1, first.w2);
     } else {
         AppendDisc(outline, points.front(), radii.front(), tolerance);
     }
-    const Segment& last = segments.back();
+    const Segment last = MakeSegment(points[count - 2U], points.back(), radii[count - 2U], radii.back());
     if (last.tangent) {
         AppendCap(outline, points.back(), radii.back(), last.w2, last.w1, last.u, tolerance);
         AppendHub(outline, points.back(), radii.back(), last.w1, last.w2);
@@ -218,8 +228,8 @@ void AppendInkOutline(InkOutline& outline, const InkCenterline& centerline, floa
     // edges, and where the outline turns outward the pie slice between their
     // tangents closes the gap.  Inner sides overlap inside the ink.
     for (std::size_t i = 1; i + 1U < count; ++i) {
-        const Segment& before = segments[i - 1U];
-        const Segment& after = segments[i];
+        const Segment before = MakeSegment(points[i - 1U], points[i], radii[i - 1U], radii[i]);
+        const Segment after = MakeSegment(points[i], points[i + 1U], radii[i], radii[i + 1U]);
         if (!before.tangent || !after.tangent || Dot(before.u, after.u) < -0.999f) {
             // A contained disc or a full reversal: the vertex's whole disc.
             AppendDisc(outline, points[i], radii[i], tolerance);

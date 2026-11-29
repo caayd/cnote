@@ -2367,12 +2367,24 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     // The erase drag's fading trail floats above the pages like the
     // selection chrome (Excalidraw: rgba(0, 0, 0, 0.2) on the light theme).
     if (const std::int64_t now = eraserTrailClock_.elapsed(); eraserTrail_.Visible(now)) {
-        InkOutline outline;
-        eraserTrail_.AppendOutline(now, kEraserTrailTolerance, outline);
+        eraserTrailOutline_.vertices.clear();
+        eraserTrailOutline_.polygonEnds.clear();
+        const std::size_t vertexCapacity = eraserTrailOutline_.vertices.capacity();
+        const std::size_t polygonCapacity = eraserTrailOutline_.polygonEnds.capacity();
+        eraserTrail_.AppendOutline(now, kEraserTrailTolerance, eraserTrailOutline_);
+        if (eraserTrailOutline_.vertices.capacity() != vertexCapacity
+            || eraserTrailOutline_.polygonEnds.capacity() != polygonCapacity) {
+            ++eraserTrailOutlineGrowths_;
+        }
+        const int pathCapacity = eraserTrailPath_.capacity();
+        render::BuildInkOutlinePath(eraserTrailOutline_, eraserTrailPath_);
+        if (eraserTrailPath_.capacity() != pathCapacity) {
+            ++eraserTrailPathGrowths_;
+        }
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
-        painter.fillPath(render::InkOutlinePath(outline), QColor(0, 0, 0, kEraserTrailAlpha));
+        painter.fillPath(eraserTrailPath_, QColor(0, 0, 0, kEraserTrailAlpha));
         painter.restore();
     }
     PaintTextCreatePreview(painter);

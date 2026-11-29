@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <utility>
 
 namespace cnote::ui {
 
@@ -28,23 +30,43 @@ void EraserTrail::Begin(Vec2 point, std::int64_t nowMs, float radius) {
     active_ = true;
 }
 
+void EraserTrail::Compact(Trail& trail) {
+    const std::size_t first = trail.first;
+    std::copy(trail.samples.begin() + static_cast<std::ptrdiff_t>(first), trail.samples.end(), trail.samples.begin());
+    trail.samples.resize(trail.samples.size() - first);
+    trail.fresh -= first;
+    trail.first = 0;
+}
+
 void EraserTrail::Add(Vec2 point, std::int64_t nowMs) {
     if (!active_) {
         return;
     }
-    std::vector<Sample>& samples = trails_.back().samples;
-    const Vec2 last = samples.back().position;
+    Trail& trail = trails_.back();
+    const Vec2 last = trail.samples.back().position;
     const float follow = 1.0f - kStreamline;
     const Vec2 filtered { last.x + ((point.x - last.x) * follow), last.y + ((point.y - last.y) * follow) };
     if (Vec2Equal(filtered, last)) {
         return;
     }
-    samples.push_back(Sample { filtered, nowMs });
+    const std::size_t capacity = trail.samples.capacity();
+    if (trail.samples.size() == capacity && trail.first > 0U) {
+        Compact(trail);
+    }
+    trail.samples.push_back(Sample { filtered, nowMs });
+    if (trail.samples.capacity() != capacity) {
+        ++frameBufferGrowths_;
+    }
+    // Timestamps from the caller are nondecreasing, so samples whose age
+    // reaches kTaperMs form a prefix and the fresh cursor only moves forward.
+    while (trail.fresh + 1U < trail.samples.size() && nowMs - trail.samples[trail.fresh].time >= kTaperMs) {
+        ++trail.fresh;
+    }
     // Samples kTaperMs behind the newest are drawn with no radius forever;
     // the newest of them stays as the tail's tip.
-    const auto taperEnd = std::find_if(samples.begin() + 1, samples.end(),
-        [nowMs](const Sample& sample) { return nowMs - sample.time < kTaperMs; });
-    samples.erase(samples.begin(), taperEnd - 1);
+    if (trail.fresh > trail.first + 1U) {
+        trail.first = trail.fresh - 1U;
+    }
 }
 
 void EraserTrail::End() {
@@ -55,11 +77,10 @@ void EraserTrail::End() {
 }
 
 float EraserTrail::RadiusAt(const Trail& trail, std::size_t index, std::int64_t nowMs) {
-    const std::size_t count = trail.samples.size();
-    if (trail.head && index + 1U == count) {
+    if (trail.head && index + 1U == trail.Count()) {
         return trail.radius;
     }
-    const std::int64_t sampled = trail.samples[index].time;
+    const std::int64_t sampled = trail.At(index).time;
     const float time = 1.0f - (static_cast<float>(nowMs - sampled) / static_cast<float>(kDecayMs));
     const float behindHead = static_cast<float>(trail.samples.back().time - sampled);
     const float length = 1.0f - (behindHead / static_cast<float>(kTaperMs));
@@ -67,7 +88,7 @@ float EraserTrail::RadiusAt(const Trail& trail, std::size_t index, std::int64_t 
 }
 
 bool EraserTrail::TrailVisible(const Trail& trail, std::int64_t nowMs) {
-    return !trail.samples.empty() && RadiusAt(trail, trail.samples.size() - 1U, nowMs) > kMinVisibleRadius;
+    return trail.Count() != 0U && RadiusAt(trail, trail.Count() - 1U, nowMs) > kMinVisibleRadius;
 }
 
 bool EraserTrail::Visible(std::int64_t nowMs) const {
@@ -78,12 +99,13 @@ bool EraserTrail::Visible(std::int64_t nowMs) const {
 bool EraserTrail::Bounds(std::int64_t nowMs, float* left, float* top, float* right, float* bottom) const {
     bool any = false;
     for (const Trail& trail : trails_) {
-        for (std::size_t index = 0; index < trail.samples.size(); ++index) {
+        const std::size_t count = trail.Count();
+        for (std::size_t index = 0; index < count; ++index) {
             const float radius = RadiusAt(trail, index, nowMs);
             if (radius <= kMinVisibleRadius) {
                 continue;
             }
-            const Vec2 p = trail.samples[index].position;
+            const Vec2 p = trail.At(index).position;
             if (!any) {
                 *left = p.x - radius;
                 *top = p.y - radius;
@@ -107,17 +129,24 @@ void EraserTrail::AppendOutline(std::int64_t nowMs, float tolerance, InkOutline&
     trails_.erase(std::remove_if(trails_.begin(), trails_.end(),
                       [nowMs](const Trail& trail) { return !trail.head && !TrailVisible(trail, nowMs); }),
         trails_.end());
+    const std::size_t pointCapacity = centerline_.points.capacity();
+    const std::size_t radiusCapacity = centerline_.radii.capacity();
     for (const Trail& trail : trails_) {
         // Radii grow toward the head (newer and further from the tail), so
         // the visible part is a suffix.
-        InkCenterline centerline;
-        for (std::size_t index = 0; index < trail.samples.size(); ++index) {
+        centerline_.points.clear();
+        centerline_.radii.clear();
+        const std::size_t count = trail.Count();
+        for (std::size_t index = 0; index < count; ++index) {
             const float radius = RadiusAt(trail, index, nowMs);
-            if (radius > kMinVisibleRadius || !centerline.points.empty()) {
-                centerline.Add(trail.samples[index].position, std::max(radius, 0.0f));
+            if (radius > kMinVisibleRadius || !centerline_.points.empty()) {
+                centerline_.Add(trail.At(index).position, std::max(radius, 0.0f));
             }
         }
-        AppendInkOutline(outline, centerline, tolerance);
+        AppendInkOutline(outline, centerline_, tolerance);
+    }
+    if (centerline_.points.capacity() != pointCapacity || centerline_.radii.capacity() != radiusCapacity) {
+        ++frameBufferGrowths_;
     }
 }
 

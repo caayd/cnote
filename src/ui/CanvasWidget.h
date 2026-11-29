@@ -337,6 +337,12 @@ public:
             ? static_cast<std::size_t>(snapGhost_->raster.image.sizeInBytes())
             : 0U;
     }
+    // Eraser-trail diagnostics (PERF-026): heap growths by the reused outline,
+    // painter path and centerline scratch, so a steady trail frame adds no
+    // buffers.
+    [[nodiscard]] std::uint64_t EraserTrailOutlineGrowthCount() const { return eraserTrailOutlineGrowths_; }
+    [[nodiscard]] std::uint64_t EraserTrailPathGrowthCount() const { return eraserTrailPathGrowths_; }
+    [[nodiscard]] std::uint64_t EraserTrailBufferGrowthCount() const { return eraserTrail_.FrameBufferGrowths(); }
 
 signals:
     void ViewportChanged();
@@ -851,6 +857,12 @@ private:
     QElapsedTimer eraserTrailClock_ {};
     QTimer* eraserTrailTimer_ = nullptr;
     QRect eraserTrailRect_ {};
+    // The trail's outline and painter path, reused across frames (PERF-026):
+    // clear() keeps their capacity, so a steady frame allocates none.
+    InkOutline eraserTrailOutline_ {};
+    QPainterPath eraserTrailPath_ {};
+    std::uint64_t eraserTrailOutlineGrowths_ = 0;
+    std::uint64_t eraserTrailPathGrowths_ = 0;
     // After the router handled a pointer sample at `position` (nullopt for a
     // cancel): starts, extends or releases the trail with the erase
     // interaction, then repaints/animates what changed.
