@@ -246,14 +246,39 @@ bool AppendVectorStroke(FPDF_PAGE pageHandle, const Page& page, const Stroke& st
 
     bool ok = true;
     if (smoothedPoints.size() == 1U) {
+        // A one-point stroke is a round dot: a 0.01-unit segment under a round
+        // cap, the same shape the renderer fills as a disc.
         ok = FPDFPath_LineTo(path, firstPoint.x + 0.01f, ToPdfY(page.height, firstPoint.y)) != 0;
+    } else if (smoothedPoints.size() == 2U) {
+        ok = FPDFPath_LineTo(
+            path,
+            smoothedPoints[1].x,
+            ToPdfY(page.height, smoothedPoints[1].y)) != 0;
     } else {
-        for (std::size_t pointIndex = 1; ok && pointIndex < smoothedPoints.size(); ++pointIndex) {
-            ok = FPDFPath_LineTo(
+        // More than two points: the same midpoint-spline curve the page
+        // renderer draws (PERF-076).  Each quadratic converts exactly to a
+        // cubic whose control points sit two thirds of the way from each end
+        // towards the quadratic's control.
+        constexpr float kTwoThirds = 2.0f / 3.0f;
+        ForEachStrokeCurveSegment(smoothedPoints, [&](const StrokeCurveSegment& segment) {
+            if (!ok) {
+                return;
+            }
+            if (!segment.quadratic) {
+                ok = FPDFPath_LineTo(
+                    path, segment.end.x, ToPdfY(page.height, segment.end.y)) != 0;
+                return;
+            }
+            const float control1X = segment.start.x + (segment.control.x - segment.start.x) * kTwoThirds;
+            const float control1Y = segment.start.y + (segment.control.y - segment.start.y) * kTwoThirds;
+            const float control2X = segment.end.x + (segment.control.x - segment.end.x) * kTwoThirds;
+            const float control2Y = segment.end.y + (segment.control.y - segment.end.y) * kTwoThirds;
+            ok = FPDFPath_BezierTo(
                 path,
-                smoothedPoints[pointIndex].x,
-                ToPdfY(page.height, smoothedPoints[pointIndex].y)) != 0;
-        }
+                control1X, ToPdfY(page.height, control1Y),
+                control2X, ToPdfY(page.height, control2Y),
+                segment.end.x, ToPdfY(page.height, segment.end.y)) != 0;
+        });
     }
 
     const auto alpha = static_cast<unsigned int>((stroke.style.color >> 24U) & 0xFFU);

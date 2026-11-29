@@ -345,6 +345,146 @@ ImageDifference CompareArgb(const QImage& expected, const QImage& actual) {
     return difference;
 }
 
+// One committed stroke painted on a blank page.
+cnote::Page BuildStrokePage(std::vector<cnote::Vec2> points, bool dotted) {
+    cnote::Page page;
+    page.width = 200.0f;
+    page.height = 100.0f;
+    cnote::Stroke stroke {};
+    stroke.style.color = 0xFF000000U;
+    stroke.style.width = 12.0f;
+    stroke.style.dotted = dotted;
+    stroke.points = std::move(points);
+    page.strokes.push_back(std::move(stroke));
+    return page;
+}
+
+struct StrokeRasters {
+    QImage canvas;    // committed canvas surface: black ink on the white page
+    QImage exported;  // PDFium raster: black ink on white
+};
+
+// Renders `page` through the committed canvas renderer and through a real
+// PDF round trip (export, reopen, PDFium raster) at the same scale.
+std::optional<StrokeRasters> RenderStrokeBothWays(cnote::PdfiumBackend& backend,
+    const std::filesystem::path& path, const cnote::Page& page, float scale) {
+    cnote::render::PageRenderParams params;
+    params.scale = scale;
+    params.strokeSmoothing = 0.55f;
+    params.dashLength = 3.0f;
+    params.dashGap = 2.0f;
+    StrokeRasters rasters;
+    rasters.canvas = cnote::render::RenderPageSurface(page, params).convertToFormat(QImage::Format_ARGB32);
+
+    cnote::Document document = cnote::Document::CreateBlank();
+    document.CurrentPage() = page;
+    if (!backend.ExportPdf(document, path, scale, 0.55f, 3.0f, 2.0f, std::span<const std::uint8_t> {})) {
+        return std::nullopt;
+    }
+    const auto reopened = cnote::LoadDocumentFile(path, backend);
+    if (!reopened.has_value()) {
+        return std::nullopt;
+    }
+    const auto rendered = backend.RenderPage(reopened->PdfData(), 0U, scale);
+    if (!rendered.has_value()) {
+        return std::nullopt;
+    }
+    // WrapBgraImage does not own its pixels: the PDFium bitmap buffer dies
+    // with `rendered`, so copy before returning.
+    rasters.exported = cnote::render::WrapBgraImage(
+        rendered->pixels.data(), rendered->width, rendered->height, rendered->stride)
+                           .convertToFormat(QImage::Format_ARGB32)
+                           .copy();
+    if (rasters.canvas.isNull() || rasters.exported.isNull()
+        || rasters.canvas.size() != rasters.exported.size()) {
+        return std::nullopt;
+    }
+    return rasters;
+}
+
+// Alpha/darkness-weighted ink centroid of one device column, or nothing when
+// the column holds less than `minimumWeight` ink.
+template <typename WeightFn>
+std::optional<double> ColumnInkCentroid(const QImage& image, int x, double minimumWeight, WeightFn weight) {
+    double sum = 0.0;
+    double weighted = 0.0;
+    for (int y = 0; y < image.height(); ++y) {
+        const double columnWeight = weight(image.pixel(x, y));
+        sum += columnWeight;
+        weighted += columnWeight * y;
+    }
+    if (sum < minimumWeight) {
+        return std::nullopt;
+    }
+    return weighted / sum;
+}
+
+struct CentrelineDeviation {
+    float maxPixels = 0.0f;
+    float meanPixels = 0.0f;
+    int columns = 0;
+};
+
+// Per-column centreline agreement between the canvas render and the exported
+// PDF, in device pixels: a straight-segment export of a curved stroke lands
+// many pixels off the on-screen curve, while the shared spline lands within
+// the antialiasing error of the two rasterizers.
+CentrelineDeviation CompareStrokeCentrelines(const StrokeRasters& rasters) {
+    CentrelineDeviation deviation;
+    double total = 0.0;
+    for (int x = 0; x < rasters.canvas.width(); ++x) {
+        const auto canvasCentroid = ColumnInkCentroid(rasters.canvas, x,
+            256.0, [](QRgb pixel) { return static_cast<double>(255 - qGreen(pixel)); });
+        const auto exportedCentroid = ColumnInkCentroid(rasters.exported, x,
+            256.0, [](QRgb pixel) { return static_cast<double>(255 - qGreen(pixel)); });
+        if (!canvasCentroid.has_value() || !exportedCentroid.has_value()) {
+            continue;
+        }
+        const double pixels = std::abs(*canvasCentroid - *exportedCentroid);
+        deviation.maxPixels = std::max(deviation.maxPixels, static_cast<float>(pixels));
+        total += pixels;
+        ++deviation.columns;
+    }
+    if (deviation.columns > 0) {
+        deviation.meanPixels = static_cast<float>(total / static_cast<double>(deviation.columns));
+    }
+    return deviation;
+}
+
+// Exports one stroke page at 4x and checks the exported centreline stays on
+// the canvas centreline, printing the measured deviation.
+void CheckStrokeExportParity(cnote::PdfiumBackend& backend, const std::filesystem::path& path,
+    const cnote::Page& page, const std::string& label, float limitPixels) {
+    const auto rasters = RenderStrokeBothWays(backend, path, page, 4.0f);
+    Check(rasters.has_value(), label + ": exports, reopens and renders");
+    if (!rasters.has_value()) {
+        return;
+    }
+    const CentrelineDeviation deviation = CompareStrokeCentrelines(*rasters);
+    std::printf("  %s: max centreline deviation %.2f px, mean %.2f px over %d columns\n",
+        label.c_str(), static_cast<double>(deviation.maxPixels),
+        static_cast<double>(deviation.meanPixels), deviation.columns);
+    Check(deviation.columns >= 100, label + ": columns compared (" + std::to_string(deviation.columns) + ")");
+    Check(deviation.maxPixels <= limitPixels,
+        label + ": exported centreline follows the screen curve (max "
+            + std::to_string(deviation.maxPixels) + " px)");
+}
+
+// Number of ink runs along row `y` of one image.
+template <typename WeightFn>
+int CountInkRuns(const QImage& image, int y, int xBegin, int xEnd, int minimumWeight, WeightFn weight) {
+    int runs = 0;
+    bool inRun = false;
+    for (int x = xBegin; x < xEnd; ++x) {
+        const bool ink = weight(image.pixel(x, y)) >= minimumWeight;
+        if (ink && !inRun) {
+            ++runs;
+        }
+        inRun = ink;
+    }
+    return runs;
+}
+
 // Exports `page` at 4x and checks both layers of parity against a direct Qt
 // composition: the cropped rasters placed on a transparent page must reproduce
 // the old full-page overlay, and the PDFium render of the exported page must
@@ -513,6 +653,55 @@ int main(int argc, char** argv) {
             Check(light > 0 && heavy > light * 2,
                 "exported pressure widens the ink (light=" + std::to_string(light) + " heavy=" + std::to_string(heavy) + ")");
         }
+    }
+
+    // --- exported strokes follow the on-screen midpoint spline (PERF-076) ---
+    {
+        // Sparse: five points with sharp turns, where a polyline export left
+        // the ink far off the curve at 4x.
+        const std::vector<cnote::Vec2> sparsePoints {
+            { 25.0f, 70.0f }, { 65.0f, 25.0f }, { 105.0f, 75.0f }, { 145.0f, 25.0f }, { 185.0f, 65.0f },
+        };
+        CheckStrokeExportParity(backend, dir / "stroke-sparse.pdf",
+            BuildStrokePage(sparsePoints, false), "sparse stroke", 1.0f);
+
+        // Dense: one point per page unit stays where the polyline export was.
+        std::vector<cnote::Vec2> densePoints;
+        densePoints.reserve(161U);
+        constexpr float kPi = 3.14159265358979323846f;
+        for (int index = 0; index <= 160; ++index) {
+            densePoints.push_back({ 20.0f + static_cast<float>(index),
+                50.0f - 22.0f * std::sin(kPi * static_cast<float>(index) / 160.0f) });
+        }
+        CheckStrokeExportParity(backend, dir / "stroke-dense.pdf",
+            BuildStrokePage(densePoints, false), "dense stroke", 1.0f);
+
+        // Two points stay a straight line: the renderer draws a line and the
+        // export must not invent a curve.
+        CheckStrokeExportParity(backend, dir / "stroke-two-point.pdf",
+            BuildStrokePage({ { 25.0f, 50.0f }, { 175.0f, 50.0f } }, false), "two-point stroke", 1.0f);
+
+        // Dotted: the dash pattern still covers the same number of dashes.
+        {
+            const auto rasters = RenderStrokeBothWays(backend, dir / "stroke-dotted.pdf",
+                BuildStrokePage({ { 25.0f, 50.0f }, { 175.0f, 50.0f } }, true), 4.0f);
+            Check(rasters.has_value(), "dotted stroke: exports, reopens and renders");
+            if (rasters.has_value()) {
+                const int centreRow = static_cast<int>(std::lround(50.0f * 4.0f));
+                const int canvasRuns = CountInkRuns(rasters->canvas, centreRow, 0, rasters->canvas.width(), 32,
+                    [](QRgb pixel) { return 255 - qGreen(pixel); });
+                const int exportedRuns = CountInkRuns(rasters->exported, centreRow, 0, rasters->exported.width(), 32,
+                    [](QRgb pixel) { return 255 - qGreen(pixel); });
+                std::printf("  dotted stroke: canvas runs %d, export runs %d\n", canvasRuns, exportedRuns);
+                Check(canvasRuns >= 4, "dotted stroke: canvas draws dashes (" + std::to_string(canvasRuns) + ")");
+                Check(std::abs(canvasRuns - exportedRuns) <= 1,
+                    "dotted stroke: export keeps the dash count (canvas "
+                        + std::to_string(canvasRuns) + ", export " + std::to_string(exportedRuns) + ")");
+            }
+        }
+        // Dotted curve: the dashes follow the same curved centreline.
+        CheckStrokeExportParity(backend, dir / "stroke-dotted-curve.pdf",
+            BuildStrokePage(sparsePoints, true), "dotted curved stroke", 1.0f);
     }
 
     // --- the text/LaTeX overlay is one cropped raster per object -----------
