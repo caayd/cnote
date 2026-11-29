@@ -303,6 +303,13 @@ bool ShellSettingsEqual(const settings::Settings& a, const settings::Settings& b
 }  // namespace
 
 QtMainWindow::QtMainWindow(cnote::AppManager& manager, QWidget* parent)
+    : QtMainWindow(manager, nullptr, parent) {}
+
+QtMainWindow::QtMainWindow(cnote::AppManager& manager, std::shared_ptr<ProjectSession> session)
+    : QtMainWindow(manager, std::move(session), nullptr) {}
+
+QtMainWindow::QtMainWindow(
+    cnote::AppManager& manager, std::shared_ptr<ProjectSession> initialSession, QWidget* parent)
     : QMainWindow(parent),
       manager_(manager),
       controller_(manager) {
@@ -392,7 +399,14 @@ QtMainWindow::QtMainWindow(cnote::AppManager& manager, QWidget* parent)
     });
 
     canvas_->installEventFilter(this);
-    controller_.NewBlankDocument();
+    if (initialSession != nullptr) {
+        // A New View joins the session its source view already owns; creating a
+        // blank document here would register a second, discarded session and
+        // announce a document switch the view never shows.
+        controller_.AttachSession(std::move(initialSession));
+    } else {
+        controller_.NewBlankDocument();
+    }
     canvas_->SetPdfBackgroundProvider(controller_.PdfBackground());
     if (sidebar_ != nullptr) {
         sidebar_->SetDocument(&controller_.DocumentRef(), controller_.PdfBackground());
@@ -1557,11 +1571,11 @@ void QtMainWindow::OpenNewView() {
     controller_.FinishInteraction();
     canvas_->SyncEditOverlay();
     const std::shared_ptr<ProjectSession> session = controller_.Session();
-    auto* window = new QtMainWindow(manager_);
+    // Attach the shared session in construction: the new view never owns or
+    // registers a blank document, even transiently.
+    auto* window = new QtMainWindow(manager_, session);
     window->setAttribute(Qt::WA_DeleteOnClose);
     window->resize(size());
-    window->controller_.AttachSession(session);
-    window->canvas_->SetPdfBackgroundProvider(window->controller_.PdfBackground());
     window->controller_.SetCurrentPageIndex(controller_.CurrentPageIndex());
     window->canvas_->SetZoom(canvas_->Zoom());
     window->canvas_->PanBy(QPointF(

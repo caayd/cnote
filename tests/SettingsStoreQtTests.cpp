@@ -589,6 +589,39 @@ void PersistenceKeepsPreviousFile(const std::filesystem::path& scratch) {
     Check(ReadFile(dest) != beforeSuccess, "successful persist replaces the destination");
 }
 
+// 7. Shared parsed settings: a second store (the next window) reuses the
+// parse a save produced, while an external rewrite stays observable.
+void SharedParsedSettingsAreReused(const std::filesystem::path& scratch) {
+    namespace s = cnote::settings;
+    const std::filesystem::path path = scratch / "shared-cache-settings.ini";
+    s::SettingsStoreQt writer(path);
+    s::Settings settings;
+    settings.palette = { 0xFF010203U, 0xFF040506U };
+    settings.autoHideToolbar = true;
+    Check(writer.Save(settings), "shared-cache baseline save succeeds");
+    const std::uint64_t readsAfterSave = s::SettingsStoreQt::FileReadCount();
+
+    s::SettingsStoreQt reader(path);
+    CheckSameSettings(reader.Load(), settings, "a new store sees the saved settings");
+    Check(s::SettingsStoreQt::FileReadCount() == readsAfterSave,
+        "a saved, unchanged file is shared without another parse");
+    CheckSameSettings(reader.Load(), settings, "the shared copy is stable across loads");
+    Check(s::SettingsStoreQt::FileReadCount() == readsAfterSave,
+        "repeated loads of an unchanged file do not parse again");
+
+    // An external rewrite must invalidate the shared copy.  The replacement is
+    // deliberately a different length, so a coarse file timestamp cannot mask
+    // it.
+    {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << "palette=FF112233\n";
+    }
+    const s::Settings external = reader.Load();
+    Check(external.palette == std::vector<std::uint32_t> { 0xFF112233U }, "an external rewrite is reread");
+    Check(s::SettingsStoreQt::FileReadCount() == readsAfterSave + 1,
+        "an externally changed file is parsed again");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -603,6 +636,7 @@ int main(int argc, char** argv) {
     ParsesRealPayload(scratch);
     PathResolution(scratch);
     PersistenceKeepsPreviousFile(scratch);
+    SharedParsedSettingsAreReused(scratch);
 
     std::error_code error;
     std::filesystem::remove_all(scratch, error);

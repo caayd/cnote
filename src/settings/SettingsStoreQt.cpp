@@ -556,6 +556,45 @@ std::filesystem::path& SettingsPathOverride() {
     return path;
 }
 
+// The file stats and the settings a Load or a successful Save produced from
+// exactly those bytes.  Every new window asks the same file for the same
+// settings; serving the parsed copy keeps the parse off the startup path while
+// the stats keep an external edit (or a failed save) observable.
+struct ParsedSettings {
+    std::filesystem::path path;
+    std::filesystem::file_time_type writeTime {};
+    std::uintmax_t size = 0;
+    Settings settings;
+    bool valid = false;
+};
+
+ParsedSettings& ParsedSettingsCache() {
+    static ParsedSettings cache;
+    return cache;
+}
+
+std::uint64_t& SettingsFileReadCount() {
+    static std::uint64_t count = 0;
+    return count;
+}
+
+bool StatSettingsFile(
+    const std::filesystem::path& path, std::filesystem::file_time_type* writeTime, std::uintmax_t* size) {
+    std::error_code timeError;
+    const std::filesystem::file_time_type time = std::filesystem::last_write_time(path, timeError);
+    if (timeError) {
+        return false;
+    }
+    std::error_code sizeError;
+    const std::uintmax_t fileSize = std::filesystem::file_size(path, sizeError);
+    if (sizeError) {
+        return false;
+    }
+    *writeTime = time;
+    *size = fileSize;
+    return true;
+}
+
 }  // namespace
 
 void SettingsStoreQt::OverrideSettingsPath(std::filesystem::path path) {
@@ -578,14 +617,33 @@ std::filesystem::path SettingsStoreQt::ResolveSettingsPath() {
 #endif
 }
 
+std::uint64_t SettingsStoreQt::FileReadCount() {
+    return SettingsFileReadCount();
+}
+
 Settings SettingsStoreQt::Load() const {
+    std::filesystem::file_time_type writeTime {};
+    std::uintmax_t size = 0;
+    const bool statted = StatSettingsFile(path_, &writeTime, &size);
+    ParsedSettings& cache = ParsedSettingsCache();
+    if (statted && cache.valid && cache.path == path_ && cache.writeTime == writeTime && cache.size == size) {
+        return cache.settings;
+    }
+
     QFile file(PathToQString(path_));
     if (!file.open(QIODevice::ReadOnly)) {
         return Settings {};
     }
 
+    ++SettingsFileReadCount();
     const QByteArray bytes = file.readAll();
-    return ParseText(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    Settings settings = ParseText(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    if (statted) {
+        cache = ParsedSettings { path_, writeTime, size, std::move(settings), true };
+        return cache.settings;
+    }
+    cache.valid = false;
+    return settings;
 }
 
 Settings SettingsStoreQt::ParseText(std::string_view text) {
@@ -1126,7 +1184,22 @@ bool SettingsStoreQt::Save(const Settings& settings) const {
         return false;
     }
 
-    return file.commit();
+    if (!file.commit()) {
+        return false;
+    }
+
+    // The committed bytes are exactly `text`, so parsing them now makes a
+    // later Load() return what reading the file would, without the read.  A
+    // failed commit above leaves the previous cache entry untouched.
+    std::filesystem::file_time_type writeTime {};
+    std::uintmax_t fileSize = 0;
+    ParsedSettings& cache = ParsedSettingsCache();
+    if (StatSettingsFile(path_, &writeTime, &fileSize)) {
+        cache = ParsedSettings { path_, writeTime, fileSize, ParseText(text), true };
+    } else {
+        cache.valid = false;
+    }
+    return true;
 }
 
 }  // namespace cnote::settings
