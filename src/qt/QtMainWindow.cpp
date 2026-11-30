@@ -1532,7 +1532,11 @@ void QtMainWindow::OpenPathInBackground(const std::filesystem::path& path, std::
         return;
     }
     const std::uint64_t id = ++nextOpenId_;
-    pendingOpen_ = PendingOpen { id, path, std::move(onFinished) };
+    // The document on screen was just settled (saved, discarded, or kept by
+    // another view); closing before the load lands must not ask again.
+    pendingOpen_ = PendingOpen {
+        id, path, std::move(onFinished), controller_.Session(),
+        controller_.Session() != nullptr ? controller_.Session()->revision : 0U };
     SetOpeningState(true);
     // The worker owns its inputs and its own backend handle (PDFium calls
     // serialize globally); the result is applied on this thread.  A
@@ -1868,7 +1872,14 @@ void QtMainWindow::closeEvent(QCloseEvent* event) {
     // captured overlay content must reach the model first.
     controller_.FinishInteraction();
     canvas_->SyncEditOverlay();
-    if (!RetainCurrentSession()) {
+    // A pending background open settled this document when it started, and
+    // its window has taken no edits since (they are disabled while it loads):
+    // the close does not ask again.  An edit through another view of the
+    // session moves its revision, and the usual decision applies.
+    const bool settledByOpen = pendingOpen_.has_value() && controller_.Session() != nullptr
+        && pendingOpen_->settledSession == controller_.Session()
+        && pendingOpen_->settledRevision == controller_.Session()->revision;
+    if (!settledByOpen && !RetainCurrentSession()) {
         event->ignore();
         return;
     }
