@@ -32,11 +32,12 @@ enum class PageRenderKind : std::uint8_t {
     Thumbnail,
 };
 
-// The sidebar's thumbnail of `page`: white paper, PDF/raster background,
-// images and strokes; text and LaTeX are deliberately absent.  Thread-safe for
-// a page copy and a provider the caller owns.
+// The sidebar's thumbnail of `page`: paper, PDF/raster background, images
+// and strokes, in `colors` (dark pages); text and LaTeX are deliberately
+// absent.  Thread-safe for a page copy and a provider the caller owns.
 [[nodiscard]] CNOTE_UI_EXPORT QImage RenderPageThumbnail(
-    const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground);
+    const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground,
+    const render::PageDisplayColors& colors = {});
 // The raster scale RenderPageThumbnail renders the page at.
 [[nodiscard]] CNOTE_UI_EXPORT float PageThumbnailScale(const Page& page, QSize size);
 
@@ -64,7 +65,8 @@ struct PageRenderJob {
     QRect pdfRegion;
     std::shared_ptr<const Page> page;
     std::shared_ptr<const render::PageObjectBounds> bounds;
-    // objectBounds, pdfBackground and pdfBackgroundRegion are set by the worker.
+    // objectBounds, pdfBackground and pdfBackgroundRegion are set by the
+    // worker; a thumbnail paints in params.colors.
     render::PageRenderParams params;
     std::unique_ptr<render::PdfBackgroundProvider> pdf;
     // The provider `pdf` came from, to adopt what it rendered (identity only).

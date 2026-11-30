@@ -42,9 +42,10 @@ enum class ShortcutAction {
     ToggleWheel,
     PreviousPage,
     NextPage,
+    ToggleDarkPages,
 };
 
-inline constexpr std::size_t kShortcutActionCount = 28;
+inline constexpr std::size_t kShortcutActionCount = 29;
 
 // The stored legacy representation: a Windows virtual-key number plus three
 // modifier flags (`shortcut.<ActionName>=<key>,<ctrl>,<shift>,<alt>`).

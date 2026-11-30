@@ -10,6 +10,8 @@
 
 namespace cnote::render {
 
+class PageRecolor;
+
 // Which consumer a background is for. Thumbnails render at a much smaller
 // scale and churn through many pages while scrolling the sidebar; keeping
 // their cached rasters in a separate, smaller budget means that churn cannot
@@ -28,8 +30,11 @@ public:
 
     // Returns the background for a PDF source page at the requested raster
     // scale (page units -> raster pixels), or a null image when unavailable.
+    // With `recolor` (dark pages) the background is recoloured, and cached
+    // apart from the plain one.
     [[nodiscard]] virtual QImage PageBackground(std::int32_t sourceIndex, std::int32_t pageIndex,
-        float rasterScale, PdfBackgroundUse use = PdfBackgroundUse::Canvas) = 0;
+        float rasterScale, PdfBackgroundUse use = PdfBackgroundUse::Canvas,
+        const PageRecolor* recolor = nullptr) = 0;
 
     // Returns only `pixelRect` of that same background raster (top-down device
     // pixels of the full-page background), or null when the provider has no
@@ -45,12 +50,13 @@ public:
     // region.  Implementations without a region path keep the base fallback.
     [[nodiscard]] virtual std::optional<QImage> PageBackgroundRegion(
         std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale, const QRect& pixelRect,
-        QSize fullPagePixelSize = {}) {
+        QSize fullPagePixelSize = {}, const PageRecolor* recolor = nullptr) {
         static_cast<void>(sourceIndex);
         static_cast<void>(pageIndex);
         static_cast<void>(rasterScale);
         static_cast<void>(pixelRect);
         static_cast<void>(fullPagePixelSize);
+        static_cast<void>(recolor);
         return std::nullopt;
     }
 

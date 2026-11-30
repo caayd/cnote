@@ -376,6 +376,7 @@ add_library(cnote_services
     src/latex/LatexCompletion.cpp
     src/render/PageRenderer.cpp
     src/render/PageObjectBounds.cpp
+    src/render/PageRecolor.cpp
     src/selection/StrokeSmoothing.cpp
     src/selection/InkOutline.cpp
     src/selection/ShapeRecognition.cpp

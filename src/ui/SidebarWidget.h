@@ -23,6 +23,7 @@ class Document;
 }
 
 namespace cnote::render {
+class DarkPages;
 class PdfBackgroundProvider;
 }
 
@@ -48,8 +49,9 @@ class PageRenderQueue;
 // intent.  No App/HWND/HDC state.
 //
 // Thumbnails reproduce App::EnsureSidebarThumbnailCache (src/App.cpp:4354):
-// white page, PDF/raster background, images, strokes - text and LaTeX are
-// deliberately absent, matching the reference list rendering.
+// paper, PDF/raster background, images, strokes - text and LaTeX are
+// deliberately absent, matching the reference list rendering.  Under dark
+// pages (SetDarkPages) they show the pages as the canvas does.
 class CNOTE_UI_EXPORT SidebarWidget : public QWidget {
     Q_OBJECT
 
@@ -64,6 +66,8 @@ public:
 
     // --- model ------------------------------------------------------------
     void SetDocument(const Document* document, render::PdfBackgroundProvider* pdfBackground = nullptr);
+    // Dark pages display colours (null: as stored); re-renders thumbnails.
+    void SetDarkPages(std::shared_ptr<const render::DarkPages> darkPages);
     // Session transient revision (ProjectSession::transientGeneration).
     // In-place gesture edits mutate page objects without bumping the page
     // epoch, so a thumbnail composed mid-gesture must not be served from the
@@ -236,6 +240,7 @@ private:
 
     const Document* document_ = nullptr;
     render::PdfBackgroundProvider* pdfBackground_ = nullptr;
+    std::shared_ptr<const render::DarkPages> darkPages_ {};
     TransientGenerationProvider transientGenerationProvider_ {};
     std::size_t currentPage_ = 0;
     std::size_t documentPageCount_ = 0;

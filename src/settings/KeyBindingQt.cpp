@@ -87,6 +87,7 @@ constexpr std::array<ShortcutDefinition, kShortcutActionCount> kDefinitions {{
     { ShortcutAction::ToggleWheel, "Wheel", { 'Q', true, false, false } },
     { ShortcutAction::PreviousPage, "Prev Page", { kVkPrior, false, false, false } },
     { ShortcutAction::NextPage, "Next Page", { kVkNext, false, false, false } },
+    { ShortcutAction::ToggleDarkPages, "Dark Pages", { 'D', true, true, false } },
 }};
 
 int NumpadKey(int key) {
@@ -166,6 +167,8 @@ const char* ShortcutActionConfigName(ShortcutAction action) {
         return "PreviousPage";
     case ShortcutAction::NextPage:
         return "NextPage";
+    case ShortcutAction::ToggleDarkPages:
+        return "ToggleDarkPages";
     }
     return "";
 }

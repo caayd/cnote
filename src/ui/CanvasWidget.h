@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -110,6 +111,10 @@ public:
     void SetLoadingLabel(const QString& label);
     [[nodiscard]] const QString& LoadingLabel() const { return loadingLabel_; }
     void SetPdfBackgroundProvider(render::PdfBackgroundProvider* provider);
+    // Dark pages display colours (null: pages paint their stored colours).
+    // Re-renders every page; the document is untouched.
+    void SetDarkPages(std::shared_ptr<const render::DarkPages> darkPages);
+    [[nodiscard]] const std::shared_ptr<const render::DarkPages>& DarkPages() const { return darkPages_; }
 
     // --- background rendering --------------------------------------------
     // With background rendering on, page rasters (full surfaces, tiles and
@@ -558,6 +563,8 @@ private:
         const CanvasPageView& view);
 
     [[nodiscard]] render::PageRenderParams RenderParamsFor(const CanvasPageView& view) const;
+    // Dark-pages colours of one page (inactive without dark pages).
+    [[nodiscard]] render::PageDisplayColors DisplayColorsFor(std::size_t pageIndex) const;
     // RenderParamsFor plus the page's cached conservative object bounds, for
     // region renders (tiles, gesture patch/fallback, pending-erase tiles): the
     // cullRect fast path then skips objects from cached bounds instead of
@@ -861,6 +868,8 @@ private:
     void EnsureTextEditor();
     void EnsureLatexEditor();
     void ShowTextOverlay(const PageText& text);
+    // Shows the text editor in its page's dark-pages colours (or as stored).
+    void ApplyTextEditorColors();
     // Wraps the editor like the committed text: at the object's width, or
     // not at all for one that grows with its content.
     void ApplyTextEditorWrap(const PageText& text);
@@ -1143,6 +1152,7 @@ private:
     IncrementalStrokeStabilizer liveStabilizer_ {};
     InkPath liveStroke_;
     render::PdfBackgroundProvider* pdfBackground_ = nullptr;
+    std::shared_ptr<const render::DarkPages> darkPages_ {};
     float cachedDevicePixelRatio_ = 0.0f;
     std::size_t lastPaintPageCount_ = 0;
     std::uint64_t surfaceRenders_ = 0;

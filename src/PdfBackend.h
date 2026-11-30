@@ -11,6 +11,10 @@
 
 namespace cnote {
 
+namespace render {
+class PageRecolor;
+}  // namespace render
+
 struct PdfTextCharBox {
     std::uint32_t unicode = 0;
     float left = 0.0f;
@@ -62,10 +66,13 @@ public:
     [[nodiscard]] std::optional<std::vector<std::uint8_t>> ExtractEmbeddedProject(
         const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes) const;
 
+    // `recolor` (dark pages) recolours the rendered paper and vector content;
+    // the page's colour image objects keep their pixels.
     [[nodiscard]] std::optional<RasterImage> RenderPage(
         const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
         std::size_t pageIndex,
-        float renderScale) const;
+        float renderScale,
+        const render::PageRecolor* recolor = nullptr) const;
     // Renders only `region` (device pixels of the full RenderPage raster) into
     // a bitmap exactly that size.  Lets callers above the full-page raster
     // budget compose a page from bounded excerpts.
@@ -73,7 +80,8 @@ public:
         const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
         std::size_t pageIndex,
         float renderScale,
-        PdfPixelRect region) const;
+        PdfPixelRect region,
+        const render::PageRecolor* recolor = nullptr) const;
     [[nodiscard]] std::optional<std::vector<PdfTextCharBox>> ExtractTextCharBoxes(
         const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
         std::size_t pageIndex) const;

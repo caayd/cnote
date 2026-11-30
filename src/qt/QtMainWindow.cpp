@@ -35,6 +35,7 @@
 #include "qt/QtDocumentIo.h"
 #include "Unicode.h"
 #include "document/SelectionClipboardQt.h"
+#include "render/PageRecolor.h"
 #include "settings/KeyBindingQt.h"
 #include "shell/AppManager.h"
 #include "text/TextEditingQt.h"
@@ -284,7 +285,10 @@ PageTextStyle TextStyleFromEditor(const QTextEdit* editor) {
 // by RefreshShortcutBindings instead.  Every other field is compared, so a
 // newly added Settings field reapplies the shell by default.
 void NeutralizeShellIrrelevant(settings::Settings& settings) {
-    settings.savedPalettes.clear();
+    // Saved palettes matter to the shell only as the dark-pages palette.
+    std::erase_if(settings.savedPalettes, [&settings](const settings::NamedPalette& palette) {
+        return palette.name != settings.darkPaletteName;
+    });
     settings.paletteIndex = 0;
     settings.defaultPageColor = 0;
     settings.recentDocumentPaths.clear();
@@ -302,6 +306,49 @@ bool ShellSettingsEqual(const settings::Settings& a, const settings::Settings& b
     NeutralizeShellIrrelevant(left);
     NeutralizeShellIrrelevant(right);
     return left == right;
+}
+
+// The dark-pages display state `settings` asks for, or null.  The dark palette
+// is the saved palette named darkPaletteName; a name no saved palette has
+// (or none) is the Auto palette.
+std::shared_ptr<const render::DarkPages> DarkPagesFor(const settings::Settings& settings) {
+    if (!settings.darkPages) {
+        return nullptr;
+    }
+    std::vector<std::uint32_t> darkPalette;
+    if (!settings.darkPaletteName.empty()) {
+        const auto saved = std::find_if(settings.savedPalettes.begin(), settings.savedPalettes.end(),
+            [&settings](const settings::NamedPalette& palette) { return palette.name == settings.darkPaletteName; });
+        if (saved != settings.savedPalettes.end()) {
+            darkPalette = saved->colors;
+        }
+    }
+    return std::make_shared<const render::DarkPages>(settings.darkPaperColor, settings.darkInkColor,
+        settings.palette.empty() ? settings::DefaultPalette() : settings.palette, std::move(darkPalette));
+}
+
+// The toolbar only shows palette colours (picks come back as slot indices),
+// so under dark pages it shows them as the pages paint them.
+settings::Settings ToolbarSettingsFor(const settings::Settings& settings, const render::DarkPages* darkPages) {
+    settings::Settings shown = settings;
+    if (darkPages != nullptr && !shown.palette.empty()) {
+        shown.palette = darkPages->DisplayPalette();
+    }
+    return shown;
+}
+
+// Dark pages are app-wide: copies `from`'s dark-pages fields into `to`.
+// Returns whether anything changed.
+bool SyncDarkPagesSettings(settings::Settings& to, const settings::Settings& from) {
+    if (to.darkPages == from.darkPages && to.darkPaperColor == from.darkPaperColor
+        && to.darkInkColor == from.darkInkColor && to.darkPaletteName == from.darkPaletteName) {
+        return false;
+    }
+    to.darkPages = from.darkPages;
+    to.darkPaperColor = from.darkPaperColor;
+    to.darkInkColor = from.darkInkColor;
+    to.darkPaletteName = from.darkPaletteName;
+    return true;
 }
 
 }  // namespace
@@ -478,6 +525,10 @@ void QtMainWindow::CreateChrome() {
     sidebarAction_->setCheckable(true);
     connect(sidebarAction_, &QAction::triggered, this, &QtMainWindow::ToggleSidebar);
 
+    darkPagesAction_ = new QAction(QStringLiteral("Dark Pages"), this);
+    darkPagesAction_->setCheckable(true);
+    connect(darkPagesAction_, &QAction::triggered, this, &QtMainWindow::ToggleDarkPages);
+
     quickSizeAction_ = new QAction(QStringLiteral("Brush Size"), this);
     connect(quickSizeAction_, &QAction::triggered, this, [this]() { ToggleQuickPopup(); });
 
@@ -530,7 +581,7 @@ void QtMainWindow::CreateChrome() {
         newAction_, openAction_, saveAction_, saveAsAction, exportAction_,
         undoAction_, redoAction_, copyAction_, cutAction_, pasteAction_,
         addTextAction_, addLatexAction_, addPageAction_, newPageSettingsAction_,
-        settingsAction_, sidebarAction_, quickSizeAction_, wheelAction_,
+        settingsAction_, sidebarAction_, darkPagesAction_, quickSizeAction_, wheelAction_,
         fitAction, zoomInAction, zoomOutAction, quitAction,
         resetViewAction_, previousPageAction_, nextPageAction_,
     };
@@ -559,6 +610,7 @@ void QtMainWindow::CreateChrome() {
     titleMenu_->addAction(exportAction_);
     titleMenu_->addSeparator();
     titleMenu_->addAction(settingsAction_);
+    titleMenu_->addAction(darkPagesAction_);
     titleMenu_->addSeparator();
     titleMenu_->addAction(quitAction);
     RefreshRecentMenu();
@@ -567,7 +619,7 @@ void QtMainWindow::CreateChrome() {
     // The band carries the app's own window buttons where the native caption is
     // removed (Windows); platforms with native decorations keep only the reserve.
     toolbar_->SetCaptionButtonsVisible(kUsesCustomCaption);
-    toolbar_->SetSettings(settings_);
+    toolbar_->SetSettings(ToolbarSettingsFor(settings_, darkPages_.get()));
     toolbar_->SetActiveTool(activeTool_);
     toolbar_->SetMaximized(IsWindowMaximized());
     connect(toolbar_, &ui::ToolbarWidget::CommandTriggered, this, [this](ui::ToolbarCommand command) {
@@ -899,10 +951,11 @@ void QtMainWindow::ApplySettingsToShell() {
     input.dashGap = settings_.dashGap;
     controller_.SetInputSettings(input);
     ApplyPendingTextStyle();
+    ApplyDarkPages();
     ApplyStrokeStyle();
     ApplyToolToCanvas();
     if (toolbar_ != nullptr) {
-        toolbar_->SetSettings(settings_);
+        toolbar_->SetSettings(ToolbarSettingsFor(settings_, darkPages_.get()));
         toolbar_->SetActiveTool(activeTool_);
         toolbar_->SetColorIndex(settings_.colorIndex);
         toolbar_->SetCaptionButtonsVisible(kUsesCustomCaption);
@@ -922,6 +975,23 @@ void QtMainWindow::ApplySettingsToShell() {
     appliedSettings_ = settings_;
 }
 
+void QtMainWindow::ApplyDarkPages() {
+    std::shared_ptr<const render::DarkPages> next = DarkPagesFor(settings_);
+    const bool unchanged = next == nullptr
+        ? darkPages_ == nullptr
+        : darkPages_ != nullptr && darkPages_->Id() == next->Id();
+    if (!unchanged) {
+        darkPages_ = std::move(next);
+        canvas_->SetDarkPages(darkPages_);
+        if (sidebar_ != nullptr) {
+            sidebar_->SetDarkPages(darkPages_);
+        }
+    }
+    if (darkPagesAction_ != nullptr) {
+        darkPagesAction_->setChecked(settings_.darkPages);
+    }
+}
+
 void QtMainWindow::ApplyStrokeStyle() {
     const StrokeStyle style = StrokeStyleFor(settings_, activeTool_, 0.0f);
     controller_.SetActiveStrokeStyle(style);
@@ -933,7 +1003,8 @@ void QtMainWindow::ApplyStrokeStyle() {
     // palette colour (App::DrawCursorForCurrentSize, App.cpp:7471-7489) and the
     // eraser square sizes from eraseBrushSize (App::EraserCursorForCurrentSize,
     // App.cpp:7459-7468).  Both setters early-out when nothing changed.
-    canvas_->SetDrawCursorSettings(settings_.drawCursorKind, settings_.drawCursorSize, style.color);
+    canvas_->SetDrawCursorSettings(settings_.drawCursorKind, settings_.drawCursorSize,
+        darkPages_ != nullptr ? darkPages_->AnnotationColor({}, style.color) : style.color);
     canvas_->SetEraseBrushSize(settings_.eraseBrushSize);
 }
 
@@ -1025,6 +1096,7 @@ void QtMainWindow::RefreshShortcutBindings() {
     bind(settings::ShortcutAction::NextPage, nextPageAction_);
     bind(settings::ShortcutAction::ToggleSettings, settingsAction_);
     bind(settings::ShortcutAction::TogglePdfSidebar, sidebarAction_);
+    bind(settings::ShortcutAction::ToggleDarkPages, darkPagesAction_);
     bind(settings::ShortcutAction::ToggleQuickSize, quickSizeAction_);
     bind(settings::ShortcutAction::ToggleWheel, wheelAction_);
     constexpr std::array<settings::ShortcutAction, settings::kZoomPresetCount> kZoomPresetActions {
@@ -1294,6 +1366,10 @@ void QtMainWindow::ToggleSettingsDialog() {
                     window->settings_.autoSaveIntervalSeconds = settings_.autoSaveIntervalSeconds;
                     dialogChanged = true;
                 }
+                if (SyncDarkPagesSettings(window->settings_, settings_)) {
+                    shellChanged = true;
+                    dialogChanged = true;
+                }
                 if (shellChanged) {
                     window->ApplySettingsToShell();
                 }
@@ -1320,6 +1396,30 @@ void QtMainWindow::ToggleSidebar() {
     sidebar_->SetOpen(!sidebar_->IsOpen());
     if (sidebarAction_ != nullptr) {
         sidebarAction_->setChecked(sidebar_->IsOpen());
+    }
+    UpdateChrome();
+}
+
+void QtMainWindow::ToggleDarkPages() {
+    settings_.darkPages = !settings_.darkPages;
+    if (!settingsStore_.Save(settings_)) {
+        ReportError(QStringLiteral("Could not save settings."));
+    }
+    // App-wide, like the settings dialog's dark-pages rows.
+    for (QWidget* widget : QApplication::topLevelWidgets()) {
+        auto* window = qobject_cast<QtMainWindow*>(widget);
+        if (window == nullptr || !SyncDarkPagesSettings(window->settings_, settings_)) {
+            continue;
+        }
+        window->ApplySettingsToShell();
+        if (window->settingsDialog_ != nullptr) {
+            window->settingsDialog_->refreshFromSettings();
+        }
+        window->UpdateChrome();
+    }
+    ApplySettingsToShell();
+    if (settingsDialog_ != nullptr) {
+        settingsDialog_->refreshFromSettings();
     }
     UpdateChrome();
 }

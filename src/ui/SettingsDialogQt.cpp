@@ -88,6 +88,8 @@ void ClampSettings(settings::Settings& values) {
     values.canvasColor |= 0xFF000000U;
     values.acrylicTintColor |= 0xFF000000U;
     values.acrylicTintOpacity = std::clamp(values.acrylicTintOpacity, 0.0f, 1.0f);
+    values.darkPaperColor |= 0xFF000000U;
+    values.darkInkColor |= 0xFF000000U;
     for (float& zoom : values.zoomPresets) {
         const std::optional<float> decoded = DecodeZoomPreset(zoom);
         zoom = decoded.has_value()
@@ -516,6 +518,22 @@ void SettingsDialogQt::buildViewPage() {
     AddFormRow(canvas, QStringLiteral("Tint Opacity"),
         MakeSliderRow(acrylicTintOpacitySlider_, acrylicTintOpacityLabel_, kValueLabelWidth, page));
 
+    QFormLayout* darkPages = AddFormGroup(pageLayout, QStringLiteral("Dark Pages"), page);
+    darkPagesCheck_ = new QCheckBox(QStringLiteral("Show pages dark"), page);
+    darkPagesCheck_->setObjectName(QStringLiteral("darkPagesCheck"));
+    darkPages->addRow(darkPagesCheck_);
+    QWidget* darkPaperRow = MakeColorRow(darkPaperColorEdit_, darkPaperColorButton_, "darkPaperColor", page);
+    darkPaperRow->setToolTip(QStringLiteral("Background of PDF and blank pages in dark mode."));
+    AddFormRow(darkPages, QStringLiteral("Paper"), darkPaperRow);
+    QWidget* darkInkRow = MakeColorRow(darkInkColorEdit_, darkInkColorButton_, "darkInkColor", page);
+    darkInkRow->setToolTip(QStringLiteral("Color that black PDF text and black ink turn into."));
+    AddFormRow(darkPages, QStringLiteral("Ink"), darkInkRow);
+    darkPaletteCombo_ = new QComboBox(page);
+    darkPaletteCombo_->setObjectName(QStringLiteral("darkPaletteCombo"));
+    darkPaletteCombo_->setToolTip(QStringLiteral(
+        "Auto recolors annotations like the page; a saved palette replaces palette colors slot by slot."));
+    AddFormRow(darkPages, QStringLiteral("Annotation Palette"), darkPaletteCombo_);
+
     QFormLayout* toolbar = AddFormGroup(pageLayout, QStringLiteral("Toolbar"), page);
     autoHideToolbarCheck_ = new QCheckBox(QStringLiteral("Auto-hide toolbar"), page);
     autoHideToolbarCheck_->setObjectName(QStringLiteral("autoHideToolbarCheck"));
@@ -548,19 +566,40 @@ void SettingsDialogQt::buildViewPage() {
         settings::Settings candidate = settings_;
         candidate.canvasBackdrop = static_cast<settings::CanvasBackdrop>(index);
         persist(std::move(candidate));
-        refreshBackdropControls();
+        refreshColorControls();
     });
     connect(canvasColorEdit_, &QLineEdit::editingFinished, this, [this] {
-        applyBackdropColorEdit(canvasColorEdit_, &settings::Settings::canvasColor);
+        applyOpaqueColorEdit(canvasColorEdit_, &settings::Settings::canvasColor);
     });
     connect(acrylicTintColorEdit_, &QLineEdit::editingFinished, this, [this] {
-        applyBackdropColorEdit(acrylicTintColorEdit_, &settings::Settings::acrylicTintColor);
+        applyOpaqueColorEdit(acrylicTintColorEdit_, &settings::Settings::acrylicTintColor);
+    });
+    connect(darkPaperColorEdit_, &QLineEdit::editingFinished, this, [this] {
+        applyOpaqueColorEdit(darkPaperColorEdit_, &settings::Settings::darkPaperColor);
+    });
+    connect(darkInkColorEdit_, &QLineEdit::editingFinished, this, [this] {
+        applyOpaqueColorEdit(darkInkColorEdit_, &settings::Settings::darkInkColor);
     });
     connect(canvasColorButton_, &QPushButton::clicked, this, [this] {
-        pickBackdropColor(&settings::Settings::canvasColor);
+        pickOpaqueColor(&settings::Settings::canvasColor);
     });
     connect(acrylicTintColorButton_, &QPushButton::clicked, this, [this] {
-        pickBackdropColor(&settings::Settings::acrylicTintColor);
+        pickOpaqueColor(&settings::Settings::acrylicTintColor);
+    });
+    connect(darkPaperColorButton_, &QPushButton::clicked, this, [this] {
+        pickOpaqueColor(&settings::Settings::darkPaperColor);
+    });
+    connect(darkInkColorButton_, &QPushButton::clicked, this, [this] {
+        pickOpaqueColor(&settings::Settings::darkInkColor);
+    });
+    connectCheck(darkPagesCheck_, &settings::Settings::darkPages);
+    connect(darkPaletteCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (refreshing_ || index < 0) return;
+        settings::Settings candidate = settings_;
+        candidate.darkPaletteName = darkPaletteCombo_->itemData(index).toString().toStdU16String();
+        if (!persist(std::move(candidate))) {
+            refreshDarkPaletteCombo();
+        }
     });
     connectScaledSlider(acrylicTintOpacitySlider_, &settings::Settings::acrylicTintOpacity, 100.0f,
         acrylicTintOpacityLabel_, FormatOpacityLabel);
@@ -741,6 +780,34 @@ void SettingsDialogQt::refreshSavedPalettes() {
             : 0;
         savedPaletteList_->setCurrentRow(clamped);
     }
+    refreshDarkPaletteCombo();
+}
+
+void SettingsDialogQt::refreshDarkPaletteCombo() {
+    const QSignalBlocker block(darkPaletteCombo_);
+    darkPaletteCombo_->clear();
+    darkPaletteCombo_->addItem(QStringLiteral("Auto"), QString {});
+    for (const settings::NamedPalette& palette : settings_.savedPalettes) {
+        const QString name = QString::fromUtf16(
+            palette.name.data(),
+            static_cast<qsizetype>(palette.name.size()));
+        darkPaletteCombo_->addItem(name, name);
+    }
+
+    // The Auto row is index 0; a name no saved palette has also selects it.
+    int selection = 0;
+    if (!settings_.darkPaletteName.empty()) {
+        const QString stored = QString::fromUtf16(
+            settings_.darkPaletteName.data(),
+            static_cast<qsizetype>(settings_.darkPaletteName.size()));
+        for (int index = 1; index < darkPaletteCombo_->count(); ++index) {
+            if (darkPaletteCombo_->itemText(index).compare(stored, Qt::CaseInsensitive) == 0) {
+                selection = index;
+                break;
+            }
+        }
+    }
+    darkPaletteCombo_->setCurrentIndex(selection);
 }
 
 void SettingsDialogQt::refreshSavedPaletteButtons() {
@@ -765,6 +832,7 @@ void SettingsDialogQt::refreshOptionControls() {
     const QSignalBlocker blockAutoHide(autoHideToolbarCheck_);
     const QSignalBlocker blockEmbed(embedProjectInPdfCheck_);
     const QSignalBlocker blockScratchToErase(scratchToEraseCheck_);
+    const QSignalBlocker blockDarkPages(darkPagesCheck_);
 
     stabilizationSlider_->setValue(static_cast<int>(std::lround(settings_.inputSmoothing * 100.0f)));
     spacingSlider_->setValue(static_cast<int>(std::lround(settings_.inputSpacing * 100.0f)));
@@ -780,6 +848,7 @@ void SettingsDialogQt::refreshOptionControls() {
     autoHideToolbarCheck_->setChecked(settings_.autoHideToolbar);
     embedProjectInPdfCheck_->setChecked(settings_.embedProjectInExportedPdfs);
     scratchToEraseCheck_->setChecked(settings_.scratchToErase);
+    darkPagesCheck_->setChecked(settings_.darkPages);
 
     stabilizationLabel_->setText(FormatFloatSliderLabel(settings_.inputSmoothing, 100));
     spacingLabel_->setText(FormatSpacingLabel(settings_.inputSpacing));
@@ -792,7 +861,7 @@ void SettingsDialogQt::refreshOptionControls() {
     const bool dotCursor = settings_.drawCursorKind == settings::DrawCursorKind::Dot;
     drawCursorSizeSlider_->setEnabled(dotCursor);
     drawCursorSizeLabel_->setEnabled(dotCursor);
-    refreshBackdropControls();
+    refreshColorControls();
 
     for (std::size_t index = 0; index < settings::kZoomPresetCount; ++index) {
         const QSignalBlocker blockEdit(zoomPresetEdits_[index]);
@@ -1178,36 +1247,42 @@ void SettingsDialogQt::applyTextSizePresetEdit(QLineEdit* edit, std::size_t inde
     }
 }
 
-void SettingsDialogQt::applyBackdropColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field) {
+void SettingsDialogQt::applyOpaqueColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field) {
     if (const auto parsed = ParseHexColor(edit->text()); parsed.has_value()) {
         settings::Settings candidate = settings_;
         candidate.*field = *parsed | 0xFF000000U;
         persist(std::move(candidate));
     }
-    refreshBackdropControls();
+    refreshColorControls();
 }
 
-void SettingsDialogQt::pickBackdropColor(std::uint32_t settings::Settings::*field) {
-    const QColor picked = QColorDialog::getColor(QColor::fromRgb(settings_.*field), this, QStringLiteral("Canvas Color"));
+void SettingsDialogQt::pickOpaqueColor(std::uint32_t settings::Settings::*field) {
+    const QColor picked = QColorDialog::getColor(QColor::fromRgb(settings_.*field), this, QStringLiteral("Choose Color"));
     if (!picked.isValid()) {
         return;
     }
     settings::Settings candidate = settings_;
     candidate.*field = picked.rgb() | 0xFF000000U;
     persist(std::move(candidate));
-    refreshBackdropControls();
+    refreshColorControls();
 }
 
-void SettingsDialogQt::refreshBackdropControls() {
+void SettingsDialogQt::refreshColorControls() {
     const QSignalBlocker blockColor(canvasColorEdit_);
     const QSignalBlocker blockTint(acrylicTintColorEdit_);
     const QSignalBlocker blockOpacity(acrylicTintOpacitySlider_);
+    const QSignalBlocker blockDarkPaper(darkPaperColorEdit_);
+    const QSignalBlocker blockDarkInk(darkInkColorEdit_);
     canvasColorEdit_->setText(FormatRgbColor(settings_.canvasColor));
     canvasColorButton_->setStyleSheet(ColorButtonStyle(settings_.canvasColor));
     acrylicTintColorEdit_->setText(FormatRgbColor(settings_.acrylicTintColor));
     acrylicTintColorButton_->setStyleSheet(ColorButtonStyle(settings_.acrylicTintColor));
     acrylicTintOpacitySlider_->setValue(static_cast<int>(std::lround(settings_.acrylicTintOpacity * 100.0f)));
     acrylicTintOpacityLabel_->setText(FormatOpacityLabel(settings_.acrylicTintOpacity));
+    darkPaperColorEdit_->setText(FormatRgbColor(settings_.darkPaperColor));
+    darkPaperColorButton_->setStyleSheet(ColorButtonStyle(settings_.darkPaperColor));
+    darkInkColorEdit_->setText(FormatRgbColor(settings_.darkInkColor));
+    darkInkColorButton_->setStyleSheet(ColorButtonStyle(settings_.darkInkColor));
 
     const bool solid = settings_.canvasBackdrop == settings::CanvasBackdrop::Solid;
     const bool acrylic = settings_.canvasBackdrop == settings::CanvasBackdrop::Acrylic;

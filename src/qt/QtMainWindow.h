@@ -35,6 +35,10 @@ namespace cnote {
 class AppManager;
 }
 
+namespace cnote::render {
+class DarkPages;
+}
+
 namespace cnote::ui {
 class CanvasWidget;
 class NewPageDialogQt;
@@ -116,6 +120,8 @@ public slots:
     // Chrome commands routed from the toolbar widget.
     void ToggleSettingsDialog();
     void ToggleSidebar();
+    // Flips settings dark_pages and persists it (the Dark Pages action).
+    void ToggleDarkPages();
     void AddPage();
     void OpenNewPageSettings();
     void ShowTitleMenu();
@@ -213,6 +219,9 @@ private:
     // position themselves; the window only supplies their contract inputs).
     void UpdateChromeGeometry();
     void ApplySettingsToShell();
+    // Rebuilds the dark-pages display state from settings_ and hands it to the
+    // canvas and sidebar when it changed.
+    void ApplyDarkPages();
     // Merges `modifier` - only the properties it sets - into the active text
     // editor's selection, or its typing format without one (the toolbar's
     // format commands; no-op unless a text edit is open).
@@ -318,6 +327,7 @@ private:
     QAction* addLatexAction_ = nullptr;
     QAction* settingsAction_ = nullptr;
     QAction* sidebarAction_ = nullptr;
+    QAction* darkPagesAction_ = nullptr;
     QAction* quickSizeAction_ = nullptr;
     QAction* wheelAction_ = nullptr;
     QAction* addPageAction_ = nullptr;
@@ -343,6 +353,8 @@ private:
     std::optional<settings::CanvasBackdrop> appliedBackdrop_ {};
     settings::CanvasBackdrop effectiveBackdrop_ = settings::CanvasBackdrop::Solid;
     settings::Tool activeTool_ = settings::Tool::Draw;
+    // What the canvas and sidebar paint pages with (null: stored colours).
+    std::shared_ptr<const render::DarkPages> darkPages_ {};
     std::vector<std::uint32_t> recentPageColors_ {};
     std::vector<QAction*> toolShortcutActions_ {};
     ui::ToolbarWidget* toolbar_ = nullptr;

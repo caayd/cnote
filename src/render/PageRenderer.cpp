@@ -27,8 +27,8 @@ constexpr float kStrokeRenderWidthDivisor = 2.15f;
 // Largest deviation of flattened ink arcs and curves, in painter units.
 constexpr float kInkTolerance = 0.2f;
 
-QColor StrokeColor(const Stroke& stroke, float opacity) {
-    QColor color = QColor::fromRgba(stroke.style.color);
+QColor StrokeColor(const Stroke& stroke, const PageDisplayColors& colors, float opacity) {
+    QColor color = QColor::fromRgba(colors.Annotation(stroke.style.color));
     color.setAlphaF(color.alphaF() * std::clamp(opacity, 0.0f, 1.0f));
     return color;
 }
@@ -101,7 +101,7 @@ bool PaintPdfBackgroundRegion(QPainter& painter, const Page& page, const PageRen
 
     const std::optional<QImage> region = params.pdfBackground->PageBackgroundRegion(
         page.sourcePdfSourceIndex, page.sourcePdfPageIndex, std::max(0.01f, params.scale), sourceRect,
-        fullPagePixelSize);
+        fullPagePixelSize, params.colors.Recolor());
     if (!region.has_value() || region->isNull()) {
         return false;
     }
@@ -121,14 +121,9 @@ bool PaintPdfBackgroundRegion(QPainter& painter, const Page& page, const PageRen
 void PaintPageBackground(QPainter& painter, const Page& page, const PageRenderParams& params) {
     const float scale = std::max(0.01f, params.scale);
     const QRectF pageRect(0.0, 0.0, static_cast<qreal>(page.width * scale), static_cast<qreal>(page.height * scale));
-    painter.fillRect(pageRect, Qt::white);
+    painter.fillRect(pageRect, QColor::fromRgba(params.colors.Background(0xFFFFFFFFU)));
     if (!page.raster.pixels.empty() && page.raster.width > 0 && page.raster.height > 0) {
-        const QImage view = WrapBgraImage(
-            page.raster.pixels.data(),
-            page.raster.width,
-            page.raster.height,
-            page.raster.stride);
-        painter.drawImage(pageRect, view);
+        PaintPageRaster(painter, page, pageRect, params.colors);
         return;
     }
     if (params.pdfBackground != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
@@ -139,7 +134,9 @@ void PaintPageBackground(QPainter& painter, const Page& page, const PageRenderPa
         const QImage background = params.pdfBackground->PageBackground(
             page.sourcePdfSourceIndex,
             page.sourcePdfPageIndex,
-            scale);
+            scale,
+            PdfBackgroundUse::Canvas,
+            params.colors.Recolor());
         if (!background.isNull()) {
             // The source page renders at its stored orientation; page
             // rotation applies about the (already swapped) page centre.
@@ -156,7 +153,7 @@ void PaintPageBackground(QPainter& painter, const Page& page, const PageRenderPa
 }
 
 
-void PaintText(QPainter& painter, const PageText& text, float pageWidth, float scale,
+void PaintTextAs(QPainter& painter, const PageText& text, float pageWidth, float scale,
     std::optional<float> pixelRatio, float opacity) {
     // No ratio: lay out in page units (layout scale 1).
     const float ratio = pixelRatio.value_or(scale);
@@ -175,15 +172,31 @@ void PaintText(QPainter& painter, const PageText& text, float pageWidth, float s
     text::DrawPageTextQt(painter, text, pageWidth, scale, ratio, text.x * scale, text.y * scale, opacity);
 }
 
-void PaintLatex(QPainter& painter, const PageLatex& latex, float scale, float opacity) {
+void PaintText(QPainter& painter, const PageText& text, float pageWidth, float scale,
+    std::optional<float> pixelRatio, float opacity, const PageDisplayColors& colors) {
+    if (!colors.Active()) {
+        PaintTextAs(painter, text, pageWidth, scale, pixelRatio, opacity);
+        return;
+    }
+    PageText display = text;
+    display.color = colors.Annotation(text.color);
+    for (PageTextStyleSpan& span : display.styleSpans) {
+        span.style.color = colors.Annotation(span.style.color);
+    }
+    PaintTextAs(painter, display, pageWidth, scale, pixelRatio, opacity);
+}
+
+void PaintLatex(QPainter& painter, const PageLatex& latex, float scale, float opacity,
+    const PageDisplayColors& colors) {
     const latex::FormulaHandle formula = latex::Parse(latex);
     if (formula == nullptr) {
         return;
     }
     const float clampedOpacity = std::clamp(opacity, 0.0f, 1.0f);
+    const std::uint32_t displayColor = colors.Annotation(latex.color);
     const std::uint32_t alpha = static_cast<std::uint32_t>(
-        std::lround(static_cast<float>((latex.color >> 24U) & 0xFFU) * clampedOpacity));
-    const std::uint32_t color = (latex.color & 0x00FFFFFFU) | (alpha << 24U);
+        std::lround(static_cast<float>((displayColor >> 24U) & 0xFFU) * clampedOpacity));
+    const std::uint32_t color = (displayColor & 0x00FFFFFFU) | (alpha << 24U);
     if (std::abs(latex.rotationDegrees) > 0.0001f) {
         const latex::FormulaMetrics metrics = latex::Measure(formula);
         const qreal centerX = (static_cast<qreal>(latex.x) + static_cast<qreal>(metrics.width) * 0.5) * scale;
@@ -239,11 +252,39 @@ constexpr float kStrokeCullMarginPageUnits = 1.0f;
 
 void PaintPageText(QPainter& painter, const PageText& text, float pageWidth, float scale,
     std::optional<float> pixelRatio, float opacity) {
-    PaintText(painter, text, pageWidth, scale, pixelRatio, opacity);
+    PaintText(painter, text, pageWidth, scale, pixelRatio, opacity, PageDisplayColors {});
 }
 
 void PaintPageLatex(QPainter& painter, const PageLatex& latex, float scale, float opacity) {
-    PaintLatex(painter, latex, scale, opacity);
+    PaintLatex(painter, latex, scale, opacity, PageDisplayColors {});
+}
+
+void PaintPageRaster(QPainter& painter, const Page& page, const QRectF& target, const PageDisplayColors& colors) {
+    const RasterImage& raster = page.raster;
+    if (raster.pixels.empty() || raster.width <= 0 || raster.height <= 0) {
+        return;
+    }
+    const QImage view = WrapBgraImage(raster.pixels.data(), raster.width, raster.height, raster.stride);
+    if (!colors.Active()) {
+        painter.drawImage(target, view);
+        return;
+    }
+    // Page fills are solid: paint them as one recoloured rect instead of
+    // recolouring every pixel of the stored raster.
+    const std::uint32_t first = view.pixel(0, 0);
+    bool solid = true;
+    for (int y = 0; y < view.height() && solid; ++y) {
+        const auto* row = reinterpret_cast<const std::uint32_t*>(view.constScanLine(y));
+        solid = std::all_of(row, row + view.width(), [first](std::uint32_t pixel) { return pixel == first; });
+    }
+    if (solid) {
+        painter.fillRect(target, QColor::fromRgba(colors.Background(first)));
+        return;
+    }
+    QImage recolored = view.copy();
+    colors.Recolor()->Apply(recolored.bits(), recolored.width(), recolored.height(),
+        static_cast<int>(recolored.bytesPerLine()));
+    painter.drawImage(target, recolored);
 }
 
 
@@ -324,7 +365,7 @@ void PaintStrokePreview(QPainter& painter, const Stroke& stroke, const PageRende
     const std::shared_ptr<const InkPath> ink = CachedStrokeRenderPath(stroke, params.strokeSmoothing, true);
     const std::vector<Vec2>& points = ink->points;
     const float scale = params.scale;
-    const QColor color = StrokeColor(stroke, opacity);
+    const QColor color = StrokeColor(stroke, params.colors, opacity);
 
     if (StrokeHasPressure(stroke)) {
         InkOutline outline;
@@ -540,7 +581,7 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
             continue;
         }
         PaintText(painter, page.texts[index], page.width, scale, params.textPixelRatio,
-            pendingOpacity(params.pendingErase.texts, index));
+            pendingOpacity(params.pendingErase.texts, index), params.colors);
     }
 
     for (std::size_t index = 0; index < page.latexes.size(); ++index) {
@@ -549,7 +590,8 @@ void PaintPage(QPainter& painter, const Page& page, const QPointF& pageOrigin, c
                 && !BoundsIntersect(bounds->latexes[index], *params.cullRect, 0.0f))) {
             continue;
         }
-        PaintLatex(painter, page.latexes[index], scale, pendingOpacity(params.pendingErase.latexes, index));
+        PaintLatex(painter, page.latexes[index], scale, pendingOpacity(params.pendingErase.latexes, index),
+            params.colors);
     }
 
     for (std::size_t index = 0; index < page.strokes.size(); ++index) {
@@ -582,12 +624,12 @@ void PaintPageSubset(QPainter& painter, const Page& page, const QPointF& pageOri
     }
     for (const std::size_t index : only.texts) {
         if (index < page.texts.size()) {
-            PaintText(painter, page.texts[index], page.width, scale, params.textPixelRatio, 1.0f);
+            PaintText(painter, page.texts[index], page.width, scale, params.textPixelRatio, 1.0f, params.colors);
         }
     }
     for (const std::size_t index : only.latexes) {
         if (index < page.latexes.size()) {
-            PaintLatex(painter, page.latexes[index], scale, 1.0f);
+            PaintLatex(painter, page.latexes[index], scale, 1.0f, params.colors);
         }
     }
     for (const std::size_t index : only.strokes) {
@@ -792,6 +834,8 @@ std::uint64_t PageSurfaceSignature(const Page& page, const PageRenderParams& par
     if (params.pdfBackground != nullptr) {
         hash = HashValue(hash, reinterpret_cast<std::uintptr_t>(params.pdfBackground));
     }
+    // Dark pages repaint the background and every annotation colour.
+    hash = HashValue(hash, params.colors.Id());
 
     return hash;
 }

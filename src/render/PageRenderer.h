@@ -13,6 +13,7 @@
 
 #include "Document.h"
 #include "render/PageObjectBounds.h"
+#include "render/PageRecolor.h"
 #include "render/RasterBudget.h"
 #include "selection/InkOutline.h"
 
@@ -117,6 +118,10 @@ struct PageRenderParams {
     // the same rect, so a glyph crossing a tile boundary comes from one PDFium
     // render and the tiles cannot seam.  Defaults to `deviceRegion`.
     std::optional<QRect> pdfBackgroundRegion;
+    // Dark-pages colours of THIS page (PageDisplayColors::For): the
+    // background, PDF render and annotation colours paint recoloured.
+    // Inactive (the default) paints stored colours, as PDF export must.
+    PageDisplayColors colors;
 };
 
 // Draws the committed objects of one page in layer order: page/PDF background,
@@ -148,6 +153,10 @@ void PaintPageSubset(QPainter& painter, const Page& page, const QPointF& pageOri
 // The same path, rewritten into `path` with its element storage reused
 // (clear + reserve), for callers that rebuild one outline per frame.
 void BuildInkOutlinePath(const InkOutline& outline, QPainterPath& path);
+
+// Paints the page's stored background raster into `target`: as stored, or
+// recoloured for `colors` (a solid fill paints as one recoloured rect).
+void PaintPageRaster(QPainter& painter, const Page& page, const QRectF& target, const PageDisplayColors& colors);
 
 // Draws one image in page units (rotation and opacity applied). `params.scale`
 // maps page units to painter units exactly like PaintPage.
