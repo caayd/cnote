@@ -724,8 +724,12 @@ std::optional<Document> PdfiumBackend::OpenFromMemory(
 void PdfiumBackend::HydrateProject(Document& document) const {
     const std::lock_guard lock(PdfiumMutex());
     // The open handles live in the shared document cache, so every source is
-    // parsed once per session; pages are validated individually and only when
-    // a page actually references them.
+    // parsed once per session.  A page is checked the way OpenFromMemory
+    // builds a PDF's page list: its dictionary must be readable.  Its content
+    // is not parsed here (FPDF_LoadPage did that for every page, about 0.1 ms
+    // each); a page whose content later fails to render paints as blank
+    // paper, exactly like a page that claims no source, and a stored raster
+    // still takes precedence over the source when painting.
     for (std::size_t pageIndex = 0; pageIndex < document.PageCount(); ++pageIndex) {
         // Hydration mutates page contents on a document that may already be
         // attached to a session; keep the page-epoch caches honest.
@@ -737,13 +741,11 @@ void PdfiumBackend::HydrateProject(Document& document) const {
             if (pdfSource != nullptr && pdfSource->pdfData && !pdfSource->pdfData->empty()) {
                 FPDF_DOCUMENT documentHandle = PdfDocuments().Acquire(pdfSource->pdfData);
                 const std::size_t sourcePageIndex = static_cast<std::size_t>(page.sourcePdfPageIndex);
+                FS_SIZEF size {};
                 if (documentHandle != nullptr
-                    && sourcePageIndex < static_cast<std::size_t>(FPDF_GetPageCount(documentHandle))) {
-                    FPDF_PAGE pageHandle = FPDF_LoadPage(documentHandle, page.sourcePdfPageIndex);
-                    if (pageHandle != nullptr) {
-                        hasValidPdfSource = true;
-                        FPDF_ClosePage(pageHandle);
-                    }
+                    && sourcePageIndex < static_cast<std::size_t>(FPDF_GetPageCount(documentHandle))
+                    && FPDF_GetPageSizeByIndexF(documentHandle, page.sourcePdfPageIndex, &size) != 0) {
+                    hasValidPdfSource = true;
                 }
             }
         }
