@@ -934,6 +934,32 @@ Settings SettingsStoreQt::ParseText(std::string_view text) {
             continue;
         }
 
+        if (key == "dark_pages") {
+            if (const auto parsed = ParseUnsignedInt(value); parsed.has_value()) {
+                settings.darkPages = *parsed != 0U;
+            }
+            continue;
+        }
+
+        if (key == "dark_paper_color") {
+            if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
+                settings.darkPaperColor = *parsed | 0xFF000000U;
+            }
+            continue;
+        }
+
+        if (key == "dark_ink_color") {
+            if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
+                settings.darkInkColor = *parsed | 0xFF000000U;
+            }
+            continue;
+        }
+
+        if (key == "dark_palette") {
+            settings.darkPaletteName = TrimWide(Utf8ToUtf16(value));
+            continue;
+        }
+
         if (key == "input_spacing") {
             if (const auto parsed = ParseFloat(value); parsed.has_value()) {
                 settings.inputSpacing = std::clamp(*parsed, 0.05f, 4.05f);
@@ -1149,6 +1175,12 @@ std::string SettingsStoreQt::Serialize(const Settings& settings) {
     output << "acrylic_tint_color=" << std::hex << std::uppercase << settings.acrylicTintColor
            << std::dec << std::nouppercase << '\n';
     output << "acrylic_tint_opacity=" << settings.acrylicTintOpacity << '\n';
+    output << "dark_pages=" << (settings.darkPages ? 1 : 0) << '\n';
+    output << "dark_paper_color=" << std::hex << std::uppercase << settings.darkPaperColor
+           << std::dec << std::nouppercase << '\n';
+    output << "dark_ink_color=" << std::hex << std::uppercase << settings.darkInkColor
+           << std::dec << std::nouppercase << '\n';
+    output << "dark_palette=" << cnote::Utf16ToUtf8(settings.darkPaletteName) << '\n';
     output << "input_smoothing=" << settings.inputSmoothing << '\n';
     output << "input_spacing=" << settings.inputSpacing << '\n';
     output << "stroke_smoothing=" << settings.strokeSmoothing << '\n';

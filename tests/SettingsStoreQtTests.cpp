@@ -116,6 +116,10 @@ bool SameSettings(const cnote::settings::Settings& a, const cnote::settings::Set
     if (a.canvasColor != b.canvasColor) return fail("canvasColor");
     if (a.acrylicTintColor != b.acrylicTintColor) return fail("acrylicTintColor");
     if (a.acrylicTintOpacity != b.acrylicTintOpacity) return fail("acrylicTintOpacity");
+    if (a.darkPages != b.darkPages) return fail("darkPages");
+    if (a.darkPaperColor != b.darkPaperColor) return fail("darkPaperColor");
+    if (a.darkInkColor != b.darkInkColor) return fail("darkInkColor");
+    if (a.darkPaletteName != b.darkPaletteName) return fail("darkPaletteName");
     if (a.inputSpacing != b.inputSpacing) return fail("inputSpacing");
     if (a.inputSmoothing != b.inputSmoothing) return fail("inputSmoothing");
     if (a.strokeSmoothing != b.strokeSmoothing) return fail("strokeSmoothing");
@@ -388,6 +392,10 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     payload << "canvas_color=00102030\n";
     payload << "acrylic_tint_color=FF405060\n";
     payload << "acrylic_tint_opacity=7\n";
+    payload << "dark_pages=1\n";
+    payload << "dark_paper_color=00223344\n";
+    payload << "dark_ink_color=ffddeeff\n";
+    payload << "dark_palette=Alpha\n";
     payload << "input_spacing=9\n";
     payload << "stroke_smoothing=2\n";
     payload << "dash_length=0.1\n";
@@ -445,6 +453,10 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     Check(settings.canvasColor == 0xFF102030U, "canvas_color parsed as opaque hex");
     Check(settings.acrylicTintColor == 0xFF405060U, "acrylic_tint_color parsed as hex");
     Check(settings.acrylicTintOpacity == 1.0f, "acrylic_tint_opacity clamps to 1");
+    Check(settings.darkPages, "dark_pages parsed");
+    Check(settings.darkPaperColor == 0xFF223344U, "dark_paper_color parsed as opaque hex");
+    Check(settings.darkInkColor == 0xFFDDEEFFU, "dark_ink_color parsed as opaque hex");
+    Check(settings.darkPaletteName == u"Alpha", "dark_palette keeps the saved palette name");
     Check(settings.inputSpacing == 4.05f, "input_spacing clamps to 4.05");
     Check(settings.strokeSmoothing == 1.0f, "stroke_smoothing clamps to 1");
     Check(settings.dashLength == 0.5f, "dash_length clamps to 0.5");
@@ -474,6 +486,8 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     Check(serialized.find("default_page_size_preset=4\n") != std::string::npos, "serializer writes the page-size preset index");
     Check(serialized.find("shortcut_format=qt-portable-v1\n") != std::string::npos, "serializer writes the marker");
     Check(serialized.find("shortcut.Undo=Ctrl+Z\n") != std::string::npos, "serializer writes portable text");
+    Check(serialized.find("dark_paper_color=FF223344\n") != std::string::npos, "serializer writes dark colors uppercase");
+    Check(serialized.find("dark_palette=Alpha\n") != std::string::npos, "serializer writes the dark palette name");
     Check(serialized.find("malformed") == std::string::npos && serialized.find("comment") == std::string::npos,
         "serializer writes only known keys");
     CheckSameSettings(cnote::settings::SettingsStoreQt::ParseText(serialized), settings, "serialize/parse round trip");
@@ -492,6 +506,12 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
 
     // Missing and empty files keep the defaults.
     CheckSameSettings(cnote::settings::SettingsStoreQt::ParseText(""), cnote::settings::Settings {}, "empty text keeps defaults");
+    const cnote::settings::Settings darkDefaults = cnote::settings::SettingsStoreQt::ParseText("palette=FF112233\n");
+    Check(!darkDefaults.darkPages && darkDefaults.darkPaperColor == s::kDefaultDarkPaperColor
+            && darkDefaults.darkInkColor == s::kDefaultDarkInkColor && darkDefaults.darkPaletteName.empty(),
+        "missing dark page keys keep the defaults");
+    Check(cnote::settings::SettingsStoreQt::ParseText("palette=FF112233\ndark_palette=\n").darkPaletteName.empty(),
+        "empty dark_palette means Auto");
 
     // default_page_size_preset keeps the A4 default on missing or invalid values.
     Check(cnote::settings::SettingsStoreQt::ParseText("palette=FF112233\n").defaultPageSizePreset == 3U,
@@ -549,6 +569,10 @@ void PersistenceKeepsPreviousFile(const std::filesystem::path& scratch) {
     settings.canvasColor = 0xFF203040U;
     settings.acrylicTintColor = 0xFF506070U;
     settings.acrylicTintOpacity = 0.35f;
+    settings.darkPages = true;
+    settings.darkPaperColor = 0xFF1A2B3CU;
+    settings.darkInkColor = 0xFFEDF2F7U;
+    settings.darkPaletteName = u"Night";
     settings.zoomPresets[0] = 1.5f;
     settings.shortcuts[0].sequence = QKeySequence(Qt::CTRL | Qt::Key_K);
     Check(store.Save(settings), "save creates the destination directory and commits");

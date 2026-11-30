@@ -23,6 +23,7 @@
 #include "Document.h"
 #include "PdfBackend.h"
 #include "render/PageRenderer.h"
+#include "render/PageRecolor.h"
 #include "render/PdfiumBackgroundProvider.h"
 
 namespace {
@@ -118,6 +119,153 @@ cnote::Page RotatedPage(const cnote::Page& page, int rotationDegrees) {
     }
     rotated.rotationDegrees = static_cast<float>(rotationDegrees);
     return rotated;
+}
+
+// A 200x200pt page with a 2x2 colour image at (100,100)-(180,180) and black
+// text at the bottom left.
+std::vector<std::uint8_t> BuildImagePdf() {
+    const std::string content = "q 80 0 0 80 100 100 cm /Im1 Do Q\nBT /F1 24 Tf 10 20 Td (Hi) Tj ET\n";
+    const std::string pixels("\xFF\x00\x00\x00\xFF\x00\x00\x00\xFF\xFF\xFF\x00", 12);
+    const std::vector<std::string> objects {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R "
+        "/Resources << /Font << /F1 3 0 R >> /XObject << /Im1 6 0 R >> >> >>",
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "endstream",
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 "
+        "/Length 12 >>\nstream\n" + pixels + "\nendstream",
+    };
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<std::size_t> offsets(1, 0);
+    for (std::size_t index = 0; index < objects.size(); ++index) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(index + 1U) + " 0 obj\n" + objects[index] + "\nendobj\n";
+    }
+    const std::size_t xrefOffset = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1U) + "\n0000000000 65535 f \n";
+    for (std::size_t index = 1; index < offsets.size(); ++index) {
+        std::string offset = std::to_string(offsets[index]);
+        pdf += std::string(10U - offset.size(), '0') + offset + " 00000 n \n";
+    }
+    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1U) + " /Root 1 0 R >>\nstartxref\n";
+    pdf += std::to_string(xrefOffset) + "\n%%EOF\n";
+    return std::vector<std::uint8_t>(pdf.begin(), pdf.end());
+}
+
+QImage RasterImageView(const cnote::RasterImage& raster) {
+    return cnote::render::WrapBgraImage(raster.pixels.data(), raster.width, raster.height, raster.stride);
+}
+
+int Luma(QRgb pixel) {
+    return ((77 * qRed(pixel)) + (150 * qGreen(pixel)) + (29 * qBlue(pixel)) + 128) >> 8;
+}
+
+// Dark pages: the recolour maps paper and ink exactly, keeps hue, skips a
+// PDF's colour images, matches blank pages to PDF paper and keeps the plain
+// render (PDF export's) separate.
+void DarkPages(cnote::PdfiumBackend& backend) {
+    constexpr std::uint32_t kPaper = 0xFF1C2430U;
+    constexpr std::uint32_t kInk = 0xFFD8DEE9U;
+    const cnote::render::PageRecolor recolor(kPaper, kInk);
+    Check(recolor.Map(0xFFFFFFFFU) == kPaper, "dark pages: white becomes the paper colour");
+    Check(recolor.Map(0xFF000000U) == kInk, "dark pages: black becomes the ink colour");
+    Check(recolor.Map(0x80FFFFFFU) == ((kPaper & 0x00FFFFFFU) | 0x80000000U), "dark pages: alpha is kept");
+    const QRgb red = recolor.Map(0xFFFF0000U);
+    Check(qRed(red) > qGreen(red) + 64 && qRed(red) > qBlue(red) + 64 && Luma(red) > Luma(0xFFFF0000U),
+        "dark pages: red ink stays red and gets lighter");
+    Check(!cnote::render::IsLightColor(kPaper) && cnote::render::IsLightColor(0xFFFFFBF5U),
+        "dark pages: paper lightness classification");
+
+    const std::vector<std::uint32_t> palette { 0xFF000000U, 0xFFFF0000U };
+    const cnote::render::DarkPages autoPalette(kPaper, kInk, palette, {});
+    const cnote::render::DarkPages savedPalette(kPaper, kInk, palette, { 0xFF00FF00U, 0xFF0000FFU });
+    Check(autoPalette.AnnotationColor({}, 0xFFFF0000U) == recolor.Map(0xFFFF0000U),
+        "dark pages: the Auto palette recolours annotations like the page");
+    Check(savedPalette.AnnotationColor({}, 0xFFFF0000U) == 0xFF0000FFU,
+        "dark pages: a palette colour shows as the dark palette's slot");
+    Check(savedPalette.AnnotationColor({ 0xFF123456U, 0xFF654321U }, 0xFF654321U) == 0xFF0000FFU,
+        "dark pages: slots follow the page's own palette profile");
+    Check(savedPalette.AnnotationColor({}, 0xFF808080U) == recolor.Map(0xFF808080U),
+        "dark pages: a colour outside the palette is recoloured");
+    Check(autoPalette.Id() != savedPalette.Id(), "dark pages: the palette is part of the display identity");
+
+    const auto bytes = std::make_shared<std::vector<std::uint8_t>>(BuildImagePdf());
+    const auto plain = backend.RenderPage(bytes, 0U, 1.0f);
+    const auto dark = backend.RenderPage(bytes, 0U, 1.0f, &recolor);
+    Check(plain.has_value() && dark.has_value() && plain->width == 200 && dark->width == 200,
+        "dark pages: the image PDF renders");
+    if (!plain.has_value() || !dark.has_value()) {
+        return;
+    }
+    const QImage plainImage = RasterImageView(*plain);
+    const QImage darkImage = RasterImageView(*dark);
+    Check(darkImage.pixel(190, 10) == kPaper, "dark pages: PDF paper renders as the paper colour");
+    bool imageKept = true;
+    for (int y = 25; y < 95 && imageKept; ++y) {
+        for (int x = 105; x < 175 && imageKept; ++x) {
+            imageKept = plainImage.pixel(x, y) == darkImage.pixel(x, y);
+        }
+    }
+    Check(imageKept, "dark pages: a colour image keeps its pixels");
+    int darkestX = 0;
+    int darkestY = 0;
+    for (int y = 150; y < 200; ++y) {
+        for (int x = 0; x < 60; ++x) {
+            if (Luma(plainImage.pixel(x, y)) < Luma(plainImage.pixel(darkestX, darkestY))) {
+                darkestX = x;
+                darkestY = y;
+            }
+        }
+    }
+    Check(Luma(plainImage.pixel(darkestX, darkestY)) < 64 && Luma(darkImage.pixel(darkestX, darkestY)) > 160,
+        "dark pages: black PDF text turns light");
+
+    // A region of the recoloured page is a crop of the recoloured full page,
+    // image keep rect included.
+    const auto region = backend.RenderPageRegion(bytes, 0U, 1.0f, cnote::PdfPixelRect { 0, 0, 150, 150 }, &recolor);
+    Check(region.has_value() && ImageRegionMatches(darkImage, QRect(0, 0, 150, 150), RasterImageView(*region)),
+        "dark pages: a region render is an exact crop of the full recoloured page");
+
+    // The provider keeps plain and recoloured rasters apart, and a blank page
+    // paints the same paper as the PDF page.
+    cnote::Page pdfPage;
+    pdfPage.width = 200.0f;
+    pdfPage.height = 200.0f;
+    pdfPage.sourcePdfSourceIndex = 0;
+    pdfPage.sourcePdfPageIndex = 0;
+    cnote::Page blankPage;
+    blankPage.width = 200.0f;
+    blankPage.height = 200.0f;
+    blankPage.raster = cnote::CreateSolidRaster(200.0f, 200.0f, 1.5f, 0xFFFFFFFFU);
+    cnote::Page darkStoredPage = blankPage;
+    darkStoredPage.raster = cnote::CreateSolidRaster(200.0f, 200.0f, 1.5f, 0xFF161C26U);
+    darkStoredPage.strokes.push_back(cnote::Stroke {});
+    cnote::Document document = cnote::Document::CreateProjectDocument(std::filesystem::path("dark.cnote"),
+        { { std::filesystem::path("image.pdf"), bytes } }, { pdfPage, blankPage, darkStoredPage }, 0, {});
+    cnote::render::PdfiumBackgroundProvider provider(backend, document, 8);
+    const auto darkPages = std::make_shared<const cnote::render::DarkPages>(kPaper, kInk, palette,
+        std::vector<std::uint32_t> {});
+    cnote::render::PageRenderParams params;
+    params.scale = 1.0f;
+    params.pdfBackground = &provider;
+    const QImage plainSurface = cnote::render::RenderPageSurface(document.PageAt(0), params);
+    const std::uint64_t plainSignature = cnote::render::PageSurfaceSignature(document.PageAt(0), params);
+    params.colors = cnote::render::PageDisplayColors::For(darkPages, document.PageAt(0));
+    const QImage darkSurface = cnote::render::RenderPageSurface(document.PageAt(0), params);
+    Check(provider.RenderCount() == 2U, "dark pages: the recoloured background is rendered and cached apart");
+    Check(cnote::render::PageSurfaceSignature(document.PageAt(0), params) != plainSignature,
+        "dark pages: the page surface signature changes");
+    Check(plainSurface.pixel(190, 10) == 0xFFFFFFFFU && darkSurface.pixel(190, 10) == kPaper,
+        "dark pages: the PDF page surface paints the paper colour");
+    cnote::render::PageRenderParams blankParams;
+    blankParams.scale = 1.0f;
+    blankParams.colors = cnote::render::PageDisplayColors::For(darkPages, document.PageAt(1));
+    const QImage blankSurface = cnote::render::RenderPageSurface(document.PageAt(1), blankParams);
+    Check(blankSurface.pixel(100, 100) == darkSurface.pixel(190, 10),
+        "dark pages: a blank page matches the PDF page's paper");
+    Check(!cnote::render::PageDisplayColors::For(darkPages, document.PageAt(2)).Active(),
+        "dark pages: a page that is already dark keeps its stored colours");
 }
 
 }  // namespace
@@ -897,6 +1045,8 @@ int main(int argc, char** argv) {
         Check(cnote::RasterImageEqual(storedRasterDocument.PageAt(0).raster, validStoredRaster),
             "hydration does not overwrite a stored raster with the lazy source's empty one");
     }
+
+    DarkPages(backend);
 
     std::printf("renderCount=%zu cachedPages=%zu\n", provider.RenderCount(), provider.CachedPageCount());
     std::printf(g_failures == 0 ? "ALL PDF BACKGROUND CHECKS PASSED\n" : "%d PDF BACKGROUND CHECK(S) FAILED\n", g_failures);

@@ -13,7 +13,8 @@ float PageThumbnailScale(const Page& page, QSize size) {
     return static_cast<float>(std::min(scaleX, scaleY));
 }
 
-QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground) {
+QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundProvider* pdfBackground,
+    const render::PageDisplayColors& colors) {
     if (size.isEmpty() || page.width <= 0.0f || page.height <= 0.0f) {
         return {};
     }
@@ -21,7 +22,7 @@ QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundPr
     if (image.isNull()) {
         return {};
     }
-    image.fill(Qt::white);
+    image.fill(QColor::fromRgba(colors.Background(0xFFFFFFFFU)));
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
@@ -31,8 +32,8 @@ QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundPr
 
     bool drewBackground = false;
     if (pdfBackground != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
-        const QImage background = pdfBackground->PageBackground(
-            page.sourcePdfSourceIndex, page.sourcePdfPageIndex, scale, render::PdfBackgroundUse::Thumbnail);
+        const QImage background = pdfBackground->PageBackground(page.sourcePdfSourceIndex, page.sourcePdfPageIndex,
+            scale, render::PdfBackgroundUse::Thumbnail, colors.Recolor());
         if (!background.isNull()) {
             // The provider renders source orientation; page rotation applies
             // about the thumbnail centre.
@@ -49,14 +50,14 @@ QImage RenderPageThumbnail(const Page& page, QSize size, render::PdfBackgroundPr
             drewBackground = true;
         }
     }
-    if (!drewBackground && !page.raster.pixels.empty() && page.raster.width > 0 && page.raster.height > 0) {
-        const QImage view = render::WrapBgraImage(page.raster.pixels.data(), page.raster.width, page.raster.height, page.raster.stride);
-        painter.drawImage(destination, view);
+    if (!drewBackground) {
+        render::PaintPageRaster(painter, page, destination, colors);
     }
 
     render::PageRenderParams params;
     params.scale = scale;
     params.devicePixelRatio = 1.0f;
+    params.colors = colors;
     for (const PageImage& pageImage : page.images) {
         render::PaintImage(painter, pageImage, params, 1.0f);
     }
@@ -184,7 +185,7 @@ PageRenderResult PageRenderQueue::Render(PageRenderJob job) {
         }
         break;
     case PageRenderKind::Thumbnail:
-        result.surface = RenderPageThumbnail(*job.page, job.thumbnailSize, job.pdf.get());
+        result.surface = RenderPageThumbnail(*job.page, job.thumbnailSize, job.pdf.get(), job.params.colors);
         break;
     }
     // The page copy and bounds die here, on the worker, not in the GUI's drain.

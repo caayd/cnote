@@ -32,6 +32,7 @@
 #include <QTabletEvent>
 #include <QTimer>
 #include <QWheelEvent>
+#include <QGraphicsEffect>
 
 #if defined(Q_OS_WIN)
 #include <dwmapi.h>
@@ -164,6 +165,35 @@ Qt::Alignment TextAlignmentFor(TextAlignment alignment) {
         return Qt::AlignLeft;
     }
 }
+
+// Paints the inline text editor's stored colours the way dark pages paint
+// committed text, so editing does not flip the text back to its light colours.
+// The editor keeps the stored colours in its document (it commits them).
+class PageRecolorEffect final : public QGraphicsEffect {
+public:
+    PageRecolorEffect(std::shared_ptr<const render::DarkPages> darkPages, QObject* parent)
+        : QGraphicsEffect(parent), darkPages_(std::move(darkPages)) {}
+
+protected:
+    void draw(QPainter* painter) override {
+        QPoint offset;
+        const QPixmap source = sourcePixmap(Qt::DeviceCoordinates, &offset, QGraphicsEffect::NoPad);
+        if (source.isNull()) {
+            return;
+        }
+        QImage image = source.toImage().convertToFormat(QImage::Format_ARGB32);
+        darkPages_->Recolor().Apply(image.bits(), image.width(), image.height(),
+            static_cast<int>(image.bytesPerLine()));
+        const QTransform restore = painter->worldTransform();
+        painter->setWorldTransform(QTransform());
+        painter->drawImage(offset, image);
+        painter->setWorldTransform(restore);
+    }
+
+private:
+    std::shared_ptr<const render::DarkPages> darkPages_;
+};
+
 }  // namespace
 
 CanvasWidget::CanvasWidget(CanvasController& controller, QWidget* parent)
@@ -645,6 +675,8 @@ render::PageRenderParams CanvasWidget::RenderParamsFor(const CanvasPageView& vie
     // Lazy PDF page backgrounds for pages that have a PDF source and no stored
     // raster; PageRenderer asks the provider at the current raster scale.
     params.pdfBackground = pdfBackground_;
+    // Dark pages: this page's background and annotation display colours.
+    params.colors = DisplayColorsFor(view.pageIndex);
     // Objects being edited stay out of the committed raster cache.
     if (controller_.EditingPageIndex() == view.pageIndex) {
         if (const std::optional<std::size_t> index = controller_.EditingTextIndex(); index.has_value()) {
@@ -667,6 +699,14 @@ render::PageRenderParams CanvasWidget::RenderParamsForRegion(const CanvasPageVie
     params.objectBounds = &objectBoundsCache_.ForPage(
         controller_.DocumentRef(), view.pageIndex, controller_.TransientGeneration());
     return params;
+}
+
+render::PageDisplayColors CanvasWidget::DisplayColorsFor(std::size_t pageIndex) const {
+    const Document& document = controller_.DocumentRef();
+    if (darkPages_ == nullptr || pageIndex >= document.PageCount()) {
+        return {};
+    }
+    return render::PageDisplayColors::For(darkPages_, document.PageAt(pageIndex));
 }
 
 CanvasWidget::SurfaceEntry* CanvasWidget::FindSurfaceEntry(
@@ -1894,7 +1934,7 @@ bool CanvasWidget::SyncStrokeLayer(const Stroke& stroke, const InkPath& path, co
         return 0.5f * render::StrokeRenderInkDiameter(stroke, layer.scale, value) * layer.devicePixelRatio;
     };
     const float margin = layer.style.width * 0.5f + 2.0f;    // page units; covers 1.6x pressure ink too
-    const QColor color = QColor::fromRgba(layer.style.color);
+    const QColor color = QColor::fromRgba(DisplayColorsFor(view.pageIndex).Annotation(layer.style.color));
 
     // Ensures the image covers `rect` (page units, snapped to device pixels).
     // Snapping keeps the paint-time blit at integer device coordinates, so it
@@ -2182,7 +2222,7 @@ std::size_t CanvasWidget::PaintStrokeTail(QPainter& painter, const Stroke& strok
     const LiveStrokeLayer& layer = strokeLayer_;
     const float scale = view.scale;
     const float penWidth = render::StrokeRenderPenWidth(stroke, scale);
-    const QColor color = QColor::fromRgba(stroke.style.color);
+    const QColor color = QColor::fromRgba(DisplayColorsFor(view.pageIndex).Annotation(stroke.style.color));
     const std::vector<Vec2>& points = path.points;
 
     // The provisional tail mirrors PaintStrokePreview's path over
@@ -2681,6 +2721,18 @@ void CanvasWidget::SetPdfBackgroundProvider(render::PdfBackgroundProvider* provi
     update();
 }
 
+void CanvasWidget::SetDarkPages(std::shared_ptr<const render::DarkPages> darkPages) {
+    if (darkPages_ == darkPages) {
+        return;
+    }
+    darkPages_ = std::move(darkPages);
+    // Every surface, tile and live layer holds the previous colours.
+    surfaces_.clear();
+    strokeLayer_ = LiveStrokeLayer {};
+    ApplyTextEditorColors();
+    update();
+}
+
 std::size_t CanvasWidget::CachedSurfaceCount() const {
     std::size_t count = 0;
     for (const auto& page : surfaces_) {
@@ -3024,7 +3076,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
             // Its raster is on the way from the render worker: a blank page
             // for these frames, instead of painting it vector-live here (a
             // PDF background or dense ink would stall this paint).
-            painter.fillRect(view.rect, Qt::white);
+            painter.fillRect(view.rect, QColor::fromRgba(DisplayColorsFor(view.pageIndex).Background(0xFFFFFFFFU)));
             PaintCommittedInk(painter, view, page);
         } else {
             // Nothing cached at any scale: paint the page vector-live.  This is
@@ -3291,7 +3343,8 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
                 object != nullptr && latexPreviewFormula_ != nullptr) {
                 painter.save();
                 painter.translate(view.rect.topLeft());
-                latex::Draw(latexPreviewFormula_, painter, object->x * view.scale, object->y * view.scale, view.scale, object->color);
+                latex::Draw(latexPreviewFormula_, painter, object->x * view.scale, object->y * view.scale, view.scale,
+                    DisplayColorsFor(view.pageIndex).Annotation(object->color));
                 painter.restore();
             }
         }
@@ -3622,11 +3675,25 @@ void CanvasWidget::ShowTextOverlay(const PageText& text) {
         QSignalBlocker blocker(textEditor_);
         textEditor_->LoadPageText(text, textEditScale_);
     }
+    ApplyTextEditorColors();
     textEditor_->show();
     textEditor_->raise();
     textEditor_->setFocus(Qt::OtherFocusReason);
     PositionOverlays();
     update();
+}
+
+void CanvasWidget::ApplyTextEditorColors() {
+    if (textEditor_ == nullptr) {
+        return;
+    }
+    const bool dark = editOverlay_.has_value() && editOverlay_->kind == EditOverlayKey::Kind::Text
+        && DisplayColorsFor(editOverlay_->page).Active();
+    if (dark == (textEditor_->graphicsEffect() != nullptr)) {
+        return;
+    }
+    // The editor owns (and deletes) the effect it is given or replaces.
+    textEditor_->setGraphicsEffect(dark ? new PageRecolorEffect(darkPages_, textEditor_) : nullptr);
 }
 
 void CanvasWidget::ApplyTextEditorWrap(const PageText& text) {

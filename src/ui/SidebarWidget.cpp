@@ -57,7 +57,9 @@ std::uint64_t HashFloat(std::uint64_t hash, float value) {
     return HashValue(hash, std::bit_cast<std::uint32_t>(value));
 }
 
-std::uint64_t ThumbnailInputFingerprint(const Page& page, const render::PdfBackgroundProvider* pdfBackground) {
+// `darkPages` (null: stored colours) recolours the paper and strokes.
+std::uint64_t ThumbnailInputFingerprint(const Page& page, const render::PdfBackgroundProvider* pdfBackground,
+    const render::DarkPages* darkPages) {
     std::uint64_t hash = 14695981039346656037ULL;
     hash = HashFloat(hash, page.width);
     hash = HashFloat(hash, page.height);
@@ -105,6 +107,13 @@ std::uint64_t ThumbnailInputFingerprint(const Page& page, const render::PdfBackg
         hash = HashValue(hash, stroke.pressures.size());
         for (const float pressure : stroke.pressures) {
             hash = HashFloat(hash, pressure);
+        }
+    }
+    if (darkPages != nullptr) {
+        hash = HashValue(hash, darkPages->Id());
+        // A dark palette maps strokes through the page's palette profile.
+        for (const std::uint32_t color : page.paletteProfile) {
+            hash = HashValue(hash, color);
         }
     }
     return hash;
@@ -267,6 +276,15 @@ void SidebarWidget::SetDocument(const Document* document, render::PdfBackgroundP
     // SetDocument/NotifyDocumentChanged sees the new page count first clamps.
     SetScrollY(scrollY_);
     UpdateVisibility();
+    update();
+}
+
+void SidebarWidget::SetDarkPages(std::shared_ptr<const render::DarkPages> darkPages) {
+    if (darkPages_ == darkPages) {
+        return;
+    }
+    darkPages_ = std::move(darkPages);
+    InvalidateThumbnails();
     update();
 }
 
@@ -806,7 +824,8 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
             painter.fillRect(item, ChromeColor(kChromeSidebarSelected));
         }
 
-        painter.fillRect(thumbRect, QColor(Qt::white));
+        painter.fillRect(thumbRect,
+            QColor::fromRgba(render::PageDisplayColors::For(darkPages_, document_->PageAt(pageIndex)).Background(0xFFFFFFFFU)));
 
         if (const QImage* thumbnail = ThumbnailAt(pageIndex, thumbRect.width(), thumbRect.height()); thumbnail != nullptr) {
             painter.drawImage(thumbRect, *thumbnail);
@@ -917,7 +936,7 @@ const QImage* SidebarWidget::ThumbnailAt(std::size_t index, int width, int heigh
     // depict images and strokes only, so a text/LaTeX-only commit hashes equal
     // and keeps the existing raster; a cancelled in-place gesture restores
     // different content and hashes unequal, discarding a mid-gesture raster.
-    if (ThumbnailInputFingerprint(document_->PageAt(index), pdfBackground_) == entry.key.fingerprint) {
+    if (ThumbnailInputFingerprint(document_->PageAt(index), pdfBackground_, darkPages_.get()) == entry.key.fingerprint) {
         entry.sourceEpoch = epoch;
         entry.sourceTransientGeneration = transientGeneration;
         entry.lastUse = ++thumbnailUseClock_;
@@ -939,7 +958,8 @@ bool SidebarWidget::RenderThumbnail(std::size_t index, int width, int height) {
     const std::uint64_t renderingEpoch = document_->PageEpoch(index);
     const std::uint64_t renderingTransientGeneration = TransientGeneration();
 
-    QImage image = RenderPageThumbnail(page, QSize(width, height), pdfBackground_);
+    QImage image = RenderPageThumbnail(
+        page, QSize(width, height), pdfBackground_, render::PageDisplayColors::For(darkPages_, page));
     if (image.isNull()) {
         return false;
     }
@@ -951,7 +971,7 @@ bool SidebarWidget::RenderThumbnail(std::size_t index, int width, int height) {
         || TransientGeneration() != renderingTransientGeneration) {
         return false;
     }
-    StoreThumbnail(index, std::move(image), ThumbnailInputFingerprint(page, pdfBackground_));
+    StoreThumbnail(index, std::move(image), ThumbnailInputFingerprint(page, pdfBackground_, darkPages_.get()));
     return true;
 }
 
@@ -1016,8 +1036,9 @@ bool SidebarWidget::QueueThumbnail(std::size_t index, int width, int height) {
     job.pageEpoch = document_->PageEpoch(index);
     // What the thumbnail depicts: a commit or gesture elsewhere on the page
     // (text, another page) leaves the result valid.
-    job.signature = ThumbnailInputFingerprint(page, pdfBackground_);
+    job.signature = ThumbnailInputFingerprint(page, pdfBackground_, darkPages_.get());
     job.thumbnailSize = size;
+    job.params.colors = render::PageDisplayColors::For(darkPages_, page);
     if (pdfBackground_ != nullptr && page.sourcePdfSourceIndex >= 0 && page.sourcePdfPageIndex >= 0) {
         job.pdf = pdfBackground_->ThreadSource(
             page.sourcePdfSourceIndex, page.sourcePdfPageIndex, PageThumbnailScale(page, size));
@@ -1056,7 +1077,8 @@ void SidebarWidget::ApplyThumbnailResults() {
         // composition of the current page stays a placeholder, as on the GUI
         // path.
         const QSize current(item->width(), item->height() - static_cast<int>(Metrics().labelHeight));
-        const std::uint64_t fingerprint = ThumbnailInputFingerprint(document_->PageAt(job.pageIndex), pdfBackground_);
+        const std::uint64_t fingerprint =
+            ThumbnailInputFingerprint(document_->PageAt(job.pageIndex), pdfBackground_, darkPages_.get());
         if (fingerprint == job.signature && current == job.thumbnailSize) {
             if (result.surface.isNull()) {
                 continue;

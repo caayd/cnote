@@ -39,6 +39,10 @@ inline constexpr std::array<std::uint32_t, 10> kDefaultPageColors {
 // Reference App::PaintCanvas canvas backdrop: RGB(22, 26, 33).
 inline constexpr std::uint32_t kDefaultCanvasColor = 0xFF161A21U;
 
+// Dark pages defaults: the lightest dark page preset and a soft light ink.
+inline constexpr std::uint32_t kDefaultDarkPaperColor = 0xFF1C2430U;
+inline constexpr std::uint32_t kDefaultDarkInkColor = 0xFFD8DEE9U;
+
 // Portable restatements of the legacy App enums that the settings file stores.
 enum class Tool {
     Select,
@@ -129,6 +133,15 @@ struct Settings {
     std::uint32_t canvasColor = kDefaultCanvasColor;
     std::uint32_t acrylicTintColor = kDefaultCanvasColor;
     float acrylicTintOpacity = 0.0f;
+    // Dark pages recolor the page background and annotation ink at draw time;
+    // the document is never modified.  Both colours are opaque RGB (alpha is
+    // always 0xFF).  darkPaletteName is a savedPalettes entry used for
+    // annotations on dark pages; empty means Auto (annotations are recolored
+    // like the page), and a name no saved palette has also means Auto.
+    bool darkPages = false;
+    std::uint32_t darkPaperColor = kDefaultDarkPaperColor;
+    std::uint32_t darkInkColor = kDefaultDarkInkColor;
+    std::u16string darkPaletteName {};
     float inputSpacing = 0.85f;
     float inputSmoothing = 0.3f;
     float strokeSmoothing = 0.55f;

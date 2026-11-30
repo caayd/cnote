@@ -159,10 +159,12 @@ private:
     void applyTextSizePresetEdit(QLineEdit* edit, std::size_t index, bool normalizeText);
     // Commits `edit`'s hex text (#RRGGBB, made opaque) to `field`; invalid
     // text restores the stored colour.
-    void applyBackdropColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field);
-    void pickBackdropColor(std::uint32_t settings::Settings::*field);
-    // Shows the colour row for Solid and the tint rows for Acrylic.
-    void refreshBackdropControls();
+    void applyOpaqueColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field);
+    void pickOpaqueColor(std::uint32_t settings::Settings::*field);
+    // Syncs every opaque colour row and shows the backdrop rows its mode uses.
+    void refreshColorControls();
+    // Rebuilds the dark-pages annotation palette choices from savedPalettes.
+    void refreshDarkPaletteCombo();
     void cancelShortcutCapture();
 
     [[nodiscard]] std::optional<std::size_t> selectedSavedPaletteIndex() const;
@@ -212,6 +214,12 @@ private:
     QPushButton* acrylicTintColorButton_ = nullptr;
     QSlider* acrylicTintOpacitySlider_ = nullptr;
     QLabel* acrylicTintOpacityLabel_ = nullptr;
+    QCheckBox* darkPagesCheck_ = nullptr;
+    QLineEdit* darkPaperColorEdit_ = nullptr;
+    QPushButton* darkPaperColorButton_ = nullptr;
+    QLineEdit* darkInkColorEdit_ = nullptr;
+    QPushButton* darkInkColorButton_ = nullptr;
+    QComboBox* darkPaletteCombo_ = nullptr;
     QComboBox* defaultPageSizeCombo_ = nullptr;
     QSlider* drawCursorSizeSlider_ = nullptr;
     QLabel* drawCursorSizeLabel_ = nullptr;

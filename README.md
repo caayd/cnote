@@ -118,12 +118,19 @@ decorations, so the band there never draws the in-client window buttons.
 - `Ctrl+Q` toggle tool wheel
 - `Ctrl+Mouse Wheel` zoom
 - `PgUp` / `PgDn` previous / next page
+- `Ctrl+Shift+D` dark pages (also in the title menu)
 
 Shortcuts are editable in the settings window.
 
 Settings > View > Background sets what shows around the pages: Solid (the default), Transparent (the desktop
 behind the window) or Acrylic (a blur of what is behind the window). Transparent needs Windows; Acrylic needs
 Windows 11 22H2 or later, and Windows shows it only while the window is active.
+
+Settings > View > Dark Pages shows PDF and blank pages dark without changing the document: white paper becomes the
+Paper color and black ink the Ink color, other colors keep their hue with their lightness flipped, and a PDF's color
+photos keep their own colors (a page-sized scan is recolored like text). The annotation palette is Auto (ink is
+recolored like the page) or a saved palette whose colors replace the drawing palette slot by slot. Pages whose own
+color is already dark, saved files and exported PDFs keep their stored colors.
 
 ## Target and layer structure
 

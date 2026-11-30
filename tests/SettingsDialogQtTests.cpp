@@ -143,6 +143,10 @@ void ControlInventory(const std::filesystem::path& scratch) {
             { "canvasColorEdit", "View" },
             { "acrylicTintColorEdit", "View" },
             { "acrylicTintOpacitySlider", "View" },
+            { "darkPagesCheck", "View" },
+            { "darkPaperColorEdit", "View" },
+            { "darkInkColorEdit", "View" },
+            { "darkPaletteCombo", "View" },
             { "autoHideToolbarCheck", "View" },
             { "zoomPresetEdit1", "View" },
             { "defaultPageSizeCombo", "Documents" },
@@ -186,6 +190,12 @@ void ControlInventory(const std::filesystem::path& scratch) {
     Find<QCheckBox>(dialog, "autoHideToolbarCheck");
     Find<QCheckBox>(dialog, "embedProjectInPdfCheck");
     Find<QCheckBox>(dialog, "scratchToEraseCheck");
+    Find<QCheckBox>(dialog, "darkPagesCheck");
+    Find<QLineEdit>(dialog, "darkPaperColorEdit");
+    Find<QLineEdit>(dialog, "darkInkColorEdit");
+    auto* darkPalette = Find<QComboBox>(dialog, "darkPaletteCombo");
+    Check(darkPalette != nullptr && darkPalette->count() == 1 && darkPalette->itemText(0) == QStringLiteral("Auto"),
+        "dark annotation palette starts with Auto");
     Check(hue != nullptr && hue->minimum() == 0 && hue->maximum() == 360, "hue slider 0..360");
     Check(saturation != nullptr && saturation->minimum() == 0 && saturation->maximum() == 100, "saturation slider 0..100");
     Check(lightness != nullptr && lightness->minimum() == 0 && lightness->maximum() == 100, "lightness slider 0..100");
@@ -331,6 +341,7 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     namespace s = cnote::settings;
     const std::filesystem::path path = scratch / "drawing-settings.ini";
     s::Settings settings = MakeSettings({ 0xFF000000U });
+    settings.savedPalettes = { { u"Night", { 0xFF010203U, 0xFF040506U } } };
     cnote::ui::SettingsDialogQt dialog(settings, s::SettingsStoreQt(path), nullptr);
 
     Find<QSlider>(dialog, "stabilizationSlider")->setValue(5);
@@ -411,6 +422,40 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     backdrop->setCurrentIndex(static_cast<int>(s::CanvasBackdrop::Transparent));
     Check(!rowShown(canvasColor) && !rowShown(tintColor) && !rowShown(tintOpacity), "transparent shows no color rows");
 
+    auto* darkPages = Find<QCheckBox>(dialog, "darkPagesCheck");
+    auto* darkPaper = Find<QLineEdit>(dialog, "darkPaperColorEdit");
+    auto* darkInk = Find<QLineEdit>(dialog, "darkInkColorEdit");
+    auto* darkPalette = Find<QComboBox>(dialog, "darkPaletteCombo");
+    Check(darkPalette->count() == 2 && darkPalette->itemText(0) == QStringLiteral("Auto")
+            && darkPalette->itemText(1) == QStringLiteral("Night"),
+        "dark annotation palette lists Auto then each saved palette");
+    Check(darkPaper->text() == QStringLiteral("#1C2430") && darkInk->text() == QStringLiteral("#D8DEE9"),
+        "dark page colors show their defaults");
+    darkPages->setChecked(true);
+    Check(settings.darkPages, "dark pages toggle persists");
+    darkPaper->setText(QStringLiteral("#00112233"));
+    darkPaper->editingFinished();
+    Check(settings.darkPaperColor == 0xFF112233U && darkPaper->text() == QStringLiteral("#112233"),
+        "dark paper color applies opaque and normalizes");
+    darkPaper->setText(QStringLiteral("nope"));
+    darkPaper->editingFinished();
+    Check(settings.darkPaperColor == 0xFF112233U, "invalid dark paper color keeps the value");
+    darkInk->setText(QStringLiteral("#FFEEDDCC"));
+    darkInk->editingFinished();
+    Check(settings.darkInkColor == 0xFFEEDDCCU, "dark ink color applies opaque");
+    darkPalette->setCurrentIndex(1);
+    Check(settings.darkPaletteName == u"Night", "dark annotation palette selection applies");
+    darkPalette->setCurrentIndex(0);
+    Check(settings.darkPaletteName.empty(), "Auto clears the dark annotation palette");
+    darkPalette->setCurrentIndex(1);
+
+    // Saving a palette refreshes the dark-palette choices and keeps the choice.
+    Find<QLineEdit>(dialog, "savedPaletteNameEdit")->setText(QStringLiteral("Paper"));
+    Find<QPushButton>(dialog, "savePaletteButton")->click();
+    Check(darkPalette->count() == 3 && darkPalette->itemText(2) == QStringLiteral("Paper"),
+        "saving a palette refreshes the dark annotation palette");
+    Check(darkPalette->currentText() == QStringLiteral("Night"), "the dark annotation palette survives a palette save");
+
     auto* pageSize = Find<QComboBox>(dialog, "defaultPageSizeCombo");
     pageSize->setCurrentIndex(5);
     Check(settings.defaultPageSizePreset == 5U, "default page size selection applies");
@@ -476,6 +521,9 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     Check(reloaded.canvasColor == 0xFFAABBCCU && reloaded.acrylicTintColor == 0xFF112233U
             && reloaded.acrylicTintOpacity == 0.4f,
         "canvas colors persisted");
+    Check(reloaded.darkPages && reloaded.darkPaperColor == 0xFF112233U
+            && reloaded.darkInkColor == 0xFFEEDDCCU && reloaded.darkPaletteName == u"Night",
+        "dark page settings persisted");
 }
 
 // 4. Shortcut capture, duplicate clearing, Escape.

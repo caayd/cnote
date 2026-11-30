@@ -1,5 +1,6 @@
 #include "PdfBackend.h"
 
+#include <array>
 #include <algorithm>
 #include <bit>
 #include <cassert>
@@ -22,6 +23,7 @@
 #include "Unicode.h"
 #include "selection/InkOutline.h"
 #include "selection/StrokeSmoothing.h"
+#include "render/PageRecolor.h"
 
 #include "fpdf_attachment.h"
 #include "fpdf_edit.h"
@@ -124,13 +126,136 @@ int CheckedPdfPixelSize(float pageSize, float renderScale) {
     return static_cast<int>(std::lround(value));
 }
 
+// An image covering at least this share of the page is the page itself (a
+// scan), so dark pages recolour it like vector content.
+constexpr double kPageSizedImageShare = 0.7;
+// Form XObjects nest; deeper nesting than this is not searched for images.
+constexpr int kMaxFormDepth = 4;
+
+FS_MATRIX Concat(const FS_MATRIX& inner, const FS_MATRIX& outer) {
+    return FS_MATRIX {
+        (inner.a * outer.a) + (inner.b * outer.c),
+        (inner.a * outer.b) + (inner.b * outer.d),
+        (inner.c * outer.a) + (inner.d * outer.c),
+        (inner.c * outer.b) + (inner.d * outer.d),
+        (inner.e * outer.a) + (inner.f * outer.c) + outer.e,
+        (inner.e * outer.b) + (inner.f * outer.d) + outer.f,
+    };
+}
+
+// Page-space bounds (left, bottom, right, top) of every colour image object,
+// descending into form XObjects.  1-bit images are scanned text or stencil
+// masks: ink, so they are recoloured with the rest.
+void CollectImageBounds(FPDF_PAGE pageHandle, FPDF_PAGEOBJECT object, const FS_MATRIX& toPage, int depth,
+    std::vector<std::array<float, 4>>& bounds) {
+    const int type = FPDFPageObj_GetType(object);
+    if (type == FPDF_PAGEOBJ_FORM) {
+        if (depth >= kMaxFormDepth) {
+            return;
+        }
+        FS_MATRIX formMatrix {};
+        if (FPDFPageObj_GetMatrix(object, &formMatrix) == 0) {
+            return;
+        }
+        const FS_MATRIX childToPage = Concat(formMatrix, toPage);
+        const int count = FPDFFormObj_CountObjects(object);
+        for (int index = 0; index < count; ++index) {
+            if (FPDF_PAGEOBJECT child = FPDFFormObj_GetObject(object, static_cast<unsigned long>(index));
+                child != nullptr) {
+                CollectImageBounds(pageHandle, child, childToPage, depth + 1, bounds);
+            }
+        }
+        return;
+    }
+    if (type != FPDF_PAGEOBJ_IMAGE) {
+        return;
+    }
+    FPDF_IMAGEOBJ_METADATA metadata {};
+    if (FPDFImageObj_GetImageMetadata(object, pageHandle, &metadata) == 0 || metadata.bits_per_pixel <= 1U) {
+        return;
+    }
+    float left = 0.0f;
+    float bottom = 0.0f;
+    float right = 0.0f;
+    float top = 0.0f;
+    if (FPDFPageObj_GetBounds(object, &left, &bottom, &right, &top) == 0) {
+        return;
+    }
+    float minX = std::numeric_limits<float>::max();
+    float minY = std::numeric_limits<float>::max();
+    float maxX = std::numeric_limits<float>::lowest();
+    float maxY = std::numeric_limits<float>::lowest();
+    for (const auto& [x, y] : { std::pair { left, bottom }, std::pair { right, bottom },
+             std::pair { right, top }, std::pair { left, top } }) {
+        const float pageX = (x * toPage.a) + (y * toPage.c) + toPage.e;
+        const float pageY = (x * toPage.b) + (y * toPage.d) + toPage.f;
+        minX = std::min(minX, pageX);
+        minY = std::min(minY, pageY);
+        maxX = std::max(maxX, pageX);
+        maxY = std::max(maxY, pageY);
+    }
+    bounds.push_back({ minX, minY, maxX, maxY });
+}
+
+// Device-pixel rects (in the bitmap the page is drawn into at
+// drawX/drawY/drawWidth/drawHeight) of the page's colour images, which dark
+// pages keep as they are.  A page-sized image is a scan and is not kept.
+std::vector<render::RecolorKeepRect> ImageKeepRects(FPDF_PAGE pageHandle,
+    int bitmapWidth, int bitmapHeight, int drawX, int drawY, int drawWidth, int drawHeight) {
+    std::vector<std::array<float, 4>> bounds;
+    constexpr FS_MATRIX kIdentity { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    const int count = FPDFPage_CountObjects(pageHandle);
+    for (int index = 0; index < count; ++index) {
+        if (FPDF_PAGEOBJECT object = FPDFPage_GetObject(pageHandle, index); object != nullptr) {
+            CollectImageBounds(pageHandle, object, kIdentity, 0, bounds);
+        }
+    }
+
+    std::vector<render::RecolorKeepRect> rects;
+    const double pageArea = static_cast<double>(drawWidth) * static_cast<double>(drawHeight);
+    for (const auto& [left, bottom, right, top] : bounds) {
+        int minX = std::numeric_limits<int>::max();
+        int minY = std::numeric_limits<int>::max();
+        int maxX = std::numeric_limits<int>::lowest();
+        int maxY = std::numeric_limits<int>::lowest();
+        for (const auto& [x, y] : { std::pair { left, bottom }, std::pair { right, top } }) {
+            int deviceX = 0;
+            int deviceY = 0;
+            if (FPDF_PageToDevice(pageHandle, drawX, drawY, drawWidth, drawHeight, 0,
+                    static_cast<double>(x), static_cast<double>(y), &deviceX, &deviceY) == 0) {
+                continue;
+            }
+            minX = std::min(minX, deviceX);
+            minY = std::min(minY, deviceY);
+            maxX = std::max(maxX, deviceX);
+            maxY = std::max(maxY, deviceY);
+        }
+        if (minX > maxX || minY > maxY) {
+            continue;
+        }
+        const double area = static_cast<double>(maxX - minX) * static_cast<double>(maxY - minY);
+        if (area >= pageArea * kPageSizedImageShare) {
+            continue;
+        }
+        // Exact (rounded) bounds: trimming them would recolour the image's
+        // own edge pixels into a bright or dark outline.
+        const render::RecolorKeepRect rect { std::max(0, minX), std::max(0, minY),
+            std::min(bitmapWidth, maxX), std::min(bitmapHeight, maxY) };
+        if (rect.left < rect.right && rect.top < rect.bottom) {
+            rects.push_back(rect);
+        }
+    }
+    return rects;
+}
+
 // Renders one page bitmap straight into the raster's own pixel buffer. Passing
 // that buffer to FPDFBitmap_CreateEx means PDFium writes the final pixels
 // exactly once: the caller gets owned BGRA bytes instead of a PDFium bitmap
-// copied through an intermediate vector.
+// copied through an intermediate vector.  With `recolor` the pixels are then
+// recoloured in place, around the page's colour images.
 std::optional<RasterImage> RenderPageIntoOwnedRaster(FPDF_PAGE pageHandle,
     int bitmapWidth, int bitmapHeight, float renderScale,
-    int drawX, int drawY, int drawWidth, int drawHeight) {
+    int drawX, int drawY, int drawWidth, int drawHeight, const render::PageRecolor* recolor) {
     if (pageHandle == nullptr || bitmapWidth <= 0 || bitmapHeight <= 0 || renderScale <= 0.0f) {
         return std::nullopt;
     }
@@ -152,11 +277,17 @@ std::optional<RasterImage> RenderPageIntoOwnedRaster(FPDF_PAGE pageHandle,
     raster.stride = FPDFBitmap_GetStride(bitmap);
     raster.scale = renderScale;
     FPDFBitmap_Destroy(bitmap);
+    if (recolor != nullptr) {
+        const std::vector<render::RecolorKeepRect> keep =
+            ImageKeepRects(pageHandle, bitmapWidth, bitmapHeight, drawX, drawY, drawWidth, drawHeight);
+        recolor->Apply(pixels.data(), bitmapWidth, bitmapHeight, raster.stride, keep);
+    }
     raster.pixels = PixelBuffer(std::move(pixels));
     return raster;
 }
 
-std::optional<RasterImage> RenderPageBitmap(FPDF_PAGE pageHandle, float renderScale) {
+std::optional<RasterImage> RenderPageBitmap(FPDF_PAGE pageHandle, float renderScale,
+    const render::PageRecolor* recolor = nullptr) {
     if (pageHandle == nullptr || renderScale <= 0.0f) {
         return std::nullopt;
     }
@@ -170,7 +301,7 @@ std::optional<RasterImage> RenderPageBitmap(FPDF_PAGE pageHandle, float renderSc
     }
 
     return RenderPageIntoOwnedRaster(
-        pageHandle, bitmapWidth, bitmapHeight, renderScale, 0, 0, bitmapWidth, bitmapHeight);
+        pageHandle, bitmapWidth, bitmapHeight, renderScale, 0, 0, bitmapWidth, bitmapHeight, recolor);
 }
 float ToPdfY(float pageHeight, float pageY) {
     return pageHeight - pageY;
@@ -762,7 +893,8 @@ void PdfiumBackend::HydrateProject(Document& document) const {
 std::optional<RasterImage> PdfiumBackend::RenderPage(
     const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
     std::size_t pageIndex,
-    float renderScale) const {
+    float renderScale,
+    const render::PageRecolor* recolor) const {
     const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty() || renderScale <= 0.0f) {
         return std::nullopt;
@@ -783,7 +915,7 @@ std::optional<RasterImage> PdfiumBackend::RenderPage(
         return std::nullopt;
     }
 
-    const auto raster = RenderPageBitmap(pageHandle, renderScale);
+    const auto raster = RenderPageBitmap(pageHandle, renderScale, recolor);
 
     FPDF_ClosePage(pageHandle);
     return raster;
@@ -793,7 +925,8 @@ std::optional<RasterImage> PdfiumBackend::RenderPageRegion(
     const std::shared_ptr<std::vector<std::uint8_t>>& pdfBytes,
     std::size_t pageIndex,
     float renderScale,
-    PdfPixelRect region) const {
+    PdfPixelRect region,
+    const render::PageRecolor* recolor) const {
     const std::lock_guard lock(PdfiumMutex());
     if (!initialized_ || !pdfBytes || pdfBytes->empty() || renderScale <= 0.0f) {
         return std::nullopt;
@@ -837,7 +970,7 @@ std::optional<RasterImage> PdfiumBackend::RenderPageRegion(
     // then rasterizes each pixel exactly as the full-page render does, so
     // bounded excerpts composite without seams.
     const auto raster = RenderPageIntoOwnedRaster(
-        pageHandle, bitmapWidth, bitmapHeight, renderScale, -left, -top, fullWidth, fullHeight);
+        pageHandle, bitmapWidth, bitmapHeight, renderScale, -left, -top, fullWidth, fullHeight, recolor);
 
     FPDF_ClosePage(pageHandle);
     return raster;

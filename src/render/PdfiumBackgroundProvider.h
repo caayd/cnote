@@ -43,13 +43,14 @@ public:
         std::size_t thumbnailMaxBytes = kPdfThumbnailCacheBytes);
 
     [[nodiscard]] QImage PageBackground(std::int32_t sourceIndex, std::int32_t pageIndex,
-        float rasterScale, PdfBackgroundUse use = PdfBackgroundUse::Canvas) override;
+        float rasterScale, PdfBackgroundUse use = PdfBackgroundUse::Canvas,
+        const PageRecolor* recolor = nullptr) override;
     // Bounded region of that same background raster (top-down device pixels of
     // the full-page background at `rasterScale`). Regions only ever come from
     // canvas page surfaces and tiles, so they use the canvas cache.
     [[nodiscard]] std::optional<QImage> PageBackgroundRegion(
         std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale, const QRect& pixelRect,
-        QSize fullPagePixelSize = {}) override;
+        QSize fullPagePixelSize = {}, const PageRecolor* recolor = nullptr) override;
 
     // A private provider for one PDF source page that a render worker uses
     // while this one keeps serving the GUI thread: it holds the source's bytes
@@ -96,6 +97,8 @@ private:
         std::int32_t page = -1;
         int scaleMilli = 0;
         QRect region {};
+        // PageRecolor::Id of a dark-pages render, 0 for the plain one.
+        std::uint64_t recolor = 0;
 
         [[nodiscard]] bool operator==(const Key& other) const noexcept {
             return document == other.document
@@ -103,7 +106,8 @@ private:
                 && source == other.source
                 && page == other.page
                 && scaleMilli == other.scaleMilli
-                && region == other.region;
+                && region == other.region
+                && recolor == other.recolor;
         }
     };
 

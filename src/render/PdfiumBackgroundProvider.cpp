@@ -7,6 +7,7 @@
 #include "Document.h"
 #include "PdfBackend.h"
 #include "render/PageRenderer.h"
+#include "render/PageRecolor.h"
 
 namespace cnote::render {
 
@@ -175,7 +176,7 @@ void PdfiumBackgroundProvider::Store(Cache& cache, const Key& key, QImage image,
 }
 
 QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::int32_t pageIndex,
-    float rasterScale, PdfBackgroundUse use) {
+    float rasterScale, PdfBackgroundUse use, const PageRecolor* recolor) {
     if (identity_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f) {
         return {};
     }
@@ -195,13 +196,14 @@ QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::i
         pageIndex,
         static_cast<int>(std::lround(rasterScale * 1000.0f)),
         QRect(),
+        recolor != nullptr ? recolor->Id() : 0U,
     };
     QImage cached;
     if (Lookup(cache, key, &cached)) {
         return cached;
     }
 
-    auto raster = backend_.RenderPage(bytes, static_cast<std::size_t>(pageIndex), rasterScale);
+    auto raster = backend_.RenderPage(bytes, static_cast<std::size_t>(pageIndex), rasterScale, recolor);
     if (!raster.has_value() || raster->pixels.empty() || raster->width <= 0 || raster->height <= 0) {
         ++failedRenderCount_;
         Store(cache, key, QImage {}, EntryStatus::Failed);
@@ -217,7 +219,7 @@ QImage PdfiumBackgroundProvider::PageBackground(std::int32_t sourceIndex, std::i
 
 std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     std::int32_t sourceIndex, std::int32_t pageIndex, float rasterScale, const QRect& pixelRect,
-    QSize fullPagePixelSize) {
+    QSize fullPagePixelSize, const PageRecolor* recolor) {
     if (identity_ == nullptr || sourceIndex < 0 || pageIndex < 0 || rasterScale <= 0.0f
         || pixelRect.isEmpty()) {
         return std::nullopt;
@@ -228,6 +230,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     }
 
     const int scaleMilli = static_cast<int>(std::lround(rasterScale * 1000.0f));
+    const std::uint64_t recolorId = recolor != nullptr ? recolor->Id() : 0U;
 
     // A patch must be an exact crop of the pixels the page surface (or its
     // tiles) already blitted.  A warm full-page raster is that source; a fresh
@@ -241,6 +244,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
         pageIndex,
         scaleMilli,
         QRect(),
+        recolorId,
     };
     QImage full;
     if (Lookup(canvas_, fullKey, &full) && !full.isNull()) {
@@ -258,7 +262,8 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
         if (entry->status != EntryStatus::Ready || entry->image.isNull()
             || entry->key.document != identity_ || entry->key.pdfData != bytes.get()
             || entry->key.source != sourceIndex || entry->key.page != pageIndex
-            || entry->key.scaleMilli != scaleMilli || entry->key.region.isEmpty()) {
+            || entry->key.scaleMilli != scaleMilli || entry->key.recolor != recolorId
+            || entry->key.region.isEmpty()) {
             continue;
         }
         const QRect covered(entry->key.region.topLeft(), entry->image.size());
@@ -280,7 +285,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
     // pages.
     if (!fullPagePixelSize.isEmpty()
         && RasterFitsBudget(fullPagePixelSize.width(), fullPagePixelSize.height())) {
-        const QImage pageImage = PageBackground(sourceIndex, pageIndex, rasterScale);
+        const QImage pageImage = PageBackground(sourceIndex, pageIndex, rasterScale, PdfBackgroundUse::Canvas, recolor);
         const QImage patch = CropShared(pageImage, pixelRect);
         if (!patch.isNull()) {
             return patch;
@@ -294,6 +299,7 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
         pageIndex,
         scaleMilli,
         pixelRect,
+        recolorId,
     };
     QImage cached;
     if (Lookup(canvas_, key, &cached)) {
@@ -304,7 +310,8 @@ std::optional<QImage> PdfiumBackgroundProvider::PageBackgroundRegion(
         bytes,
         static_cast<std::size_t>(pageIndex),
         rasterScale,
-        PdfPixelRect { pixelRect.x(), pixelRect.y(), pixelRect.width(), pixelRect.height() });
+        PdfPixelRect { pixelRect.x(), pixelRect.y(), pixelRect.width(), pixelRect.height() },
+        recolor);
     if (!raster.has_value() || raster->pixels.empty() || raster->width <= 0 || raster->height <= 0) {
         ++failedRenderCount_;
         Store(canvas_, key, QImage {}, EntryStatus::Failed);
