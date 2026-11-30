@@ -1249,6 +1249,59 @@ void BackgroundOpenAttachesWhenLoaded() {
     cnote::qt::QtMainWindow::SetHeadlessModals(headless);
 }
 
+// Discarding an unsaved document to open another, then closing the window
+// before the load lands, asks once: the open already settled that document.
+// Once the open is over (here: it failed and the document came back), a close
+// asks again.
+void CloseDuringBackgroundOpenAsksOnce() {
+    const std::filesystem::path dir = MakeTempDir("close-during-open");
+    cnote::settings::SettingsStoreQt::OverrideSettingsPath(dir / "settings.ini");
+    const bool headless = cnote::qt::QtMainWindow::HeadlessModals();
+    cnote::qt::QtMainWindow::SetHeadlessModals(true);
+    const std::filesystem::path target = dir / "target.cnote";
+    Check(cnote::ProjectFile::Save(MakeProject(u"target"), target), "prepare the background open target");
+
+    const auto makeDirty = [](cnote::qt::QtMainWindow& window) {
+        const std::shared_ptr<cnote::ProjectSession> session = window.Controller().Session();
+        session->document = MakeProject(u"unsaved");
+        ++session->revision;
+        session->dirty = true;
+    };
+    cnote::AppManager manager;
+    {
+        cnote::qt::QtMainWindow window(manager);
+        makeDirty(window);
+        int prompts = 0;
+        window.SetCloseDecisionProvider([&prompts]() {
+            ++prompts;
+            return cnote::qt::CloseDecision::Discard;
+        });
+        window.OpenPathInBackground(target);
+        Check(prompts == 1 && window.OpeningDocument(), "replacing the unsaved document asks once");
+        Check(window.close(), "the window closes while the document loads");
+        Check(prompts == 1, "closing during the load does not ask about the discarded document again");
+    }
+    {
+        cnote::qt::QtMainWindow window(manager);
+        makeDirty(window);
+        int prompts = 0;
+        window.SetCloseDecisionProvider([&prompts]() {
+            ++prompts;
+            return prompts == 1 ? cnote::qt::CloseDecision::Discard : cnote::qt::CloseDecision::Cancel;
+        });
+        window.OpenPathInBackground(dir / "missing.cnote");
+        QElapsedTimer timer;
+        timer.start();
+        while (window.OpeningDocument() && timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        Check(!window.OpeningDocument() && window.Controller().Dirty(),
+            "a failed open brings the unsaved document back");
+        Check(!window.close() && prompts == 2, "closing after the open is over asks again");
+    }
+    cnote::qt::QtMainWindow::SetHeadlessModals(headless);
+}
+
 // --- close and autosave interplay --------------------------------------------
 
 // A modal dialog raised from a close handler must be answered from the test.
@@ -2810,6 +2863,7 @@ int main(int argc, char** argv) {
     RecentDocumentsRoundTripAndRules();
     RecentReopenSkipsWriteAndMenuRebuild();
     BackgroundOpenAttachesWhenLoaded();
+    CloseDuringBackgroundOpenAsksOnce();
 
     FailedCloseSaveKeepsWindowAlive();
     SuccessfulCloseSavesAndCloses();

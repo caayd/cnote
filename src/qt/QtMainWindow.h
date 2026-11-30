@@ -271,6 +271,10 @@ private:
         std::uint64_t id = 0;
         std::filesystem::path path;
         std::function<void(bool)> onFinished;
+        // The session RetainCurrentSession settled for this open, at this
+        // revision (closeEvent does not ask about it again).
+        std::shared_ptr<ProjectSession> settledSession;
+        std::uint64_t settledRevision = 0;
     };
     struct LoadResult {
         std::optional<Document> document;
