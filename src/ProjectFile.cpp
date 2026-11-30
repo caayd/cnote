@@ -824,9 +824,12 @@ std::vector<std::uint8_t> ProjectFile::Serialize(const Document& document) {
     SerializeProjectPayload(document, bytes);
     const std::size_t payloadSize = bytes.size() - kProjectHeaderSize;
     std::uint32_t payloadEncoding = kPayloadEncodingRaw;
+    // Every open pays for decompression, at a few hundred MB/s.  A payload
+    // that barely shrinks (embedded scanned PDFs: JPEG data) is stored raw,
+    // so it opens at copy speed; compression has to save at least an eighth.
     if (const auto compressedPayload =
             CompressXpressBuffer(std::span<const std::uint8_t>(bytes).subspan(kProjectHeaderSize));
-        compressedPayload.has_value() && compressedPayload->size() < payloadSize) {
+        compressedPayload.has_value() && compressedPayload->size() <= payloadSize - (payloadSize / 8U)) {
         payloadEncoding = kPayloadEncodingXpressHuff;
         bytes.resize(kProjectHeaderSize);
         bytes.insert(bytes.end(), compressedPayload->begin(), compressedPayload->end());

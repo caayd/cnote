@@ -1,5 +1,6 @@
 #include "document/XpressCodec.h"
 
+#include <bit>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -53,6 +54,22 @@ int main() {
                 | (static_cast<std::uint32_t>((*encoded)[26]) << 16U)
                 | (static_cast<std::uint32_t>((*encoded)[27]) << 24U);
             Require(bodySize < size, "probe did not use compressed body");
+        }
+
+        // Steeply skewed literal frequencies (symbol k about twice as rare as
+        // k - 1) give codes up to the 15-bit limit, past the decoder's
+        // 12-bit lookup window, so its tree fallback decodes real data too.
+        {
+            std::vector<std::uint8_t> skewed(1U << 20U);
+            std::uint32_t state = 0x9E3779B9U;
+            for (std::uint8_t& byte : skewed) {
+                state ^= state << 13U; state ^= state >> 17U; state ^= state << 5U;
+                byte = static_cast<std::uint8_t>(std::countr_zero(state | 0x00800000U) * 7U);
+            }
+            const auto encoded = cnote::CompressXpressBuffer(skewed);
+            Require(encoded.has_value(), "skewed encode failed");
+            const auto decoded = cnote::DecompressXpressBuffer(*encoded, skewed.size());
+            Require(decoded.has_value() && *decoded == skewed, "skewed round trip failed");
         }
 
         const auto input = Probe(65537U);

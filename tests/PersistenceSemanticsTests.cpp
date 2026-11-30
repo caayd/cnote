@@ -73,6 +73,7 @@
 #include "TestScratch.h"
 #include "Unicode.h"
 #include "document/HistoryReducer.h"
+#include "document/XpressCodec.h"
 #include "qt/QtDocumentController.h"
 #include "qt/QtDocumentIo.h"
 #include "latex/LatexEngine.h"
@@ -2675,13 +2676,15 @@ void SerializedProjectBytesAreStable() {
         }
         return hash;
     };
-    const auto makeDocument = [](const bool compressiblePdf) {
+    // `valueRange` 0 fills the PDF bytes with zeros; otherwise they are
+    // pseudo-random values below it (256: incompressible).
+    const auto makeDocument = [](const std::uint32_t valueRange) {
         std::vector<std::uint8_t> pdfBytes(65536U, 0U);
-        if (!compressiblePdf) {
+        if (valueRange != 0U) {
             std::uint32_t state = 12345U;
             for (std::uint8_t& byte : pdfBytes) {
                 state ^= state << 13U; state ^= state >> 17U; state ^= state << 5U;
-                byte = static_cast<std::uint8_t>(state & 255U);
+                byte = static_cast<std::uint8_t>(valueRange == 256U ? (state & 255U) : (state % valueRange));
             }
         }
         auto pdf = std::make_shared<std::vector<std::uint8_t>>(std::move(pdfBytes));
@@ -2716,16 +2719,16 @@ void SerializedProjectBytesAreStable() {
     };
 
     struct Case {
-        bool compressiblePdf;
+        std::uint32_t valueRange;
         std::size_t size;
         std::uint64_t hash;
         std::uint32_t encoding;
         const char* name;
     };
     for (const Case& item : {
-             Case { true, 648U, 0x1DA8DA4F57DFF01AULL, 1U, "compressed" },
-             Case { false, 65765U, 0x4C8161D4E218DF58ULL, 0U, "raw" } }) {
-        const cnote::Document document = makeDocument(item.compressiblePdf);
+             Case { 0U, 648U, 0x1DA8DA4F57DFF01AULL, 1U, "compressed" },
+             Case { 256U, 65765U, 0x4C8161D4E218DF58ULL, 0U, "raw" } }) {
+        const cnote::Document document = makeDocument(item.valueRange);
         const std::vector<std::uint8_t> bytes = cnote::ProjectFile::Serialize(document);
         std::uint32_t encoding = 0;
         if (bytes.size() >= 16U) {
@@ -2738,6 +2741,29 @@ void SerializedProjectBytesAreStable() {
         Check(loaded.has_value() && cnote::ProjectFile::Serialize(*loaded) == bytes,
             std::string(item.name) + " project round-trips byte-for-byte");
     }
+
+    // 192 values (about 7.6 bits a byte) compress by roughly 5%: smaller, but
+    // not by the eighth that pays for decompressing on every open, so the
+    // payload is stored raw.
+    const cnote::Document barely = makeDocument(192U);
+    const std::vector<std::uint8_t> barelyBytes = cnote::ProjectFile::Serialize(barely);
+    std::uint32_t barelyEncoding = 1U;
+    if (barelyBytes.size() >= 16U) {
+        std::memcpy(&barelyEncoding, barelyBytes.data() + 12, sizeof(barelyEncoding));
+    }
+    std::size_t pdfBytesSize = 0;
+    if (const cnote::Document::PdfSource* source = barely.PdfSourceAtIndex(0); source != nullptr && source->pdfData) {
+        pdfBytesSize = source->pdfData->size();
+    }
+    const std::optional<std::vector<std::uint8_t>> barelyCompressed = cnote::CompressXpressBuffer(
+        std::span<const std::uint8_t>(barelyBytes).subspan(24U));
+    Check(barelyCompressed.has_value() && barelyCompressed->size() < barelyBytes.size() - 24U,
+        "barely-compressible probe: the payload does compress a little");
+    Check(barelyEncoding == 0U && barelyBytes.size() > pdfBytesSize,
+        "a payload that compresses by less than an eighth is stored raw");
+    const std::optional<cnote::Document> barelyLoaded = cnote::ProjectFile::LoadFromBytes(barelyBytes, "barely.cnote");
+    Check(barelyLoaded.has_value() && cnote::ProjectFile::Serialize(*barelyLoaded) == barelyBytes,
+        "the raw barely-compressible project round-trips byte-for-byte");
 }
 
 }  // namespace
