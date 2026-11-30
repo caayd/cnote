@@ -93,6 +93,13 @@ public:
     // use this where continuing before the destination exists would lose data.
     [[nodiscard]] bool SaveTo(const std::filesystem::path& path, std::string* error);
     [[nodiscard]] bool ExportPdf(const std::filesystem::path& path, bool embedProject, std::string* error);
+    // ExportPdf on a worker thread from a snapshot of the document taken now;
+    // edits made meanwhile are not in the file.  `onDone(exported, error)`
+    // runs on this thread.  False (and no callback) when there is nothing to
+    // export.  Exports run one at a time, in order.
+    using ExportCompletion = std::function<void(bool exported, const std::string& error)>;
+    bool ExportPdfInBackground(const std::filesystem::path& path, bool embedProject, ExportCompletion onDone);
+    [[nodiscard]] bool ExportInProgress() const { return exportsInFlight_ > 0U; }
 
     [[nodiscard]] render::PdfBackgroundProvider* PdfBackground() const { return pdfBackground_.get(); }
     // Closing a window detaches its view from the shared session so the close
@@ -306,6 +313,8 @@ signals:
     // A background extraction started by PdfTextCharBoxesIfReady finished;
     // a probe that saw nothing ready may now find text.
     void PdfTextReady();
+    // A background export started or finished (ExportInProgress changed).
+    void ExportStateChanged();
 
 private:
     // One live text/LaTeX edit.  The object is addressed by id - the same rule
@@ -491,6 +500,23 @@ private:
     // twice.  The destructor waits for it before the backend goes.
     std::set<PdfTextCacheKey> pdfTextPending_;
     QThreadPool pdfTextWorker_;
+    // What one export needs, taken on the GUI thread (PrepareExport).
+    struct PdfExportRequest {
+        std::shared_ptr<const Document> document;
+        std::filesystem::path path;
+        bool embedProject = false;
+        float strokeSmoothing = 0.0f;
+        float dashLength = 0.0f;
+        float dashGap = 0.0f;
+    };
+    [[nodiscard]] std::optional<PdfExportRequest> PrepareExport(const std::filesystem::path& path, bool embedProject) const;
+    // Writes the export to a temporary file and replaces the destination on
+    // success; safe on any thread.
+    [[nodiscard]] static bool RunExport(const PdfiumBackend& backend, const PdfExportRequest& request, std::string* error);
+    // Background exports (ExportPdfInBackground), one at a time; the
+    // destructor waits for them before the backend goes.
+    QThreadPool exportWorker_;
+    std::size_t exportsInFlight_ = 0;
 };
 
 }  // namespace cnote::qt

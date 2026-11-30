@@ -395,6 +395,7 @@ QtMainWindow::QtMainWindow(
         UpdateChrome();
     });
     connect(&controller_, &QtDocumentController::PdfTextReady, canvas_, &ui::CanvasWidget::NotifyPdfTextReady);
+    connect(&controller_, &QtDocumentController::ExportStateChanged, this, [this]() { UpdateChrome(); });
     connect(&controller_, &QtDocumentController::EditStateChanged, this, [this]() {
         // An edit that ended outside the canvas (Undo/Redo, a remote commit,
         // session replacement) leaves its overlay editor behind; sync hides
@@ -1767,13 +1768,24 @@ bool QtMainWindow::ExportPdf(bool embedProject) {
     if (selected.isEmpty()) {
         return false;
     }
-    std::string error;
     const std::filesystem::path destination(selected.toStdString());
-    if (!controller_.ExportPdf(destination, embedProject, &error)) {
-        ReportError(QStringLiteral("Could not export: %1").arg(QString::fromStdString(error)));
+    // The file is written on a worker from the document as it is now; the
+    // window stays usable and reports the outcome when it lands.
+    QPointer<QtMainWindow> window(this);
+    exportingLabel_ = QFileInfo(selected).fileName();
+    if (!controller_.ExportPdfInBackground(destination, embedProject,
+            [window, destination](bool exported, const std::string& error) {
+                if (window.isNull()) {
+                    return;
+                }
+                if (!exported) {
+                    window->ReportError(QStringLiteral("Could not export: %1").arg(QString::fromStdString(error)));
+                    return;
+                }
+                window->RecordRecentPath(destination);
+            })) {
         return false;
     }
-    RecordRecentPath(destination);
     return true;
 }
 
@@ -2458,11 +2470,15 @@ void QtMainWindow::UpdateChrome() {
     const std::size_t pages = document.PageCount();
     // While a document opens in the background the chrome names that file;
     // the one being replaced is no longer on screen.
-    const QString fileLabel = !canvas_->LoadingLabel().isEmpty()
+    const QString documentLabel = !canvas_->LoadingLabel().isEmpty()
         ? canvas_->LoadingLabel()
         : (document.FilePath().empty()
                 ? QStringLiteral("Untitled")
                 : QFileInfo(QString::fromStdU16String(document.FilePath().u16string())).fileName());
+    // A background export names its file until it lands.
+    const QString fileLabel = controller_.ExportInProgress()
+        ? QStringLiteral("%1 \u2014 Exporting %2\u2026").arg(documentLabel, exportingLabel_)
+        : documentLabel;
     // The title that taskbar/Alt-Tab and any native frame show follows the
     // open document's file name, matching the toolbar band's own label.
     setWindowTitle(fileLabel);
@@ -2562,7 +2578,9 @@ void QtMainWindow::UpdateChrome() {
             continue;  // Ctrl+W is context-sensitive: it opens the text-format
                        // popup while editing, so it must stay enabled.
         }
-        action->setEnabled(!editorOwnsKeyboard && !opening);
+        // One export at a time: the next starts once this one has landed.
+        action->setEnabled(!editorOwnsKeyboard && !opening
+            && !(action == exportAction_ && controller_.ExportInProgress()));
     }
     if (toolbar_ != nullptr) {
         toolbar_->SetAutoHideEnabled(settings_.autoHideToolbar);

@@ -127,6 +127,8 @@ public slots:
     void OpenNewView();
     void Save();
     bool SaveAs();
+    // Asks for a destination and exports there in the background (see
+    // QtDocumentController::ExportPdfInBackground); true when it started.
     bool ExportPdf(bool embedProject);
     void Undo();
     void Redo();
@@ -378,6 +380,8 @@ private:
 
     std::optional<PendingOpen> pendingOpen_ {};
     std::uint64_t nextOpenId_ = 0;
+    // File name of the export in flight, for the chrome title.
+    QString exportingLabel_ {};
     // Loads in flight, including superseded ones whose result will be
     // dropped.  Last member: destruction waits for them before anything else
     // of the window goes (their completion only posts to it).
