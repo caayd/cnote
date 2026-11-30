@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColor>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QEvent>
@@ -84,6 +85,9 @@ void ClampSettings(settings::Settings& values) {
     values.dashGap = std::clamp(values.dashGap, 0.5f, 8.0f);
     values.drawCursorSize = std::clamp(values.drawCursorSize, 4.0f, 24.0f);
     values.autoSaveIntervalSeconds = std::min(values.autoSaveIntervalSeconds, 300U);
+    values.canvasColor |= 0xFF000000U;
+    values.acrylicTintColor |= 0xFF000000U;
+    values.acrylicTintOpacity = std::clamp(values.acrylicTintOpacity, 0.0f, 1.0f);
     for (float& zoom : values.zoomPresets) {
         const std::optional<float> decoded = DecodeZoomPreset(zoom);
         zoom = decoded.has_value()
@@ -181,6 +185,39 @@ QSlider* MakeSlider(const char* name, int minimum, int maximum, QWidget* parent)
 
 QString FormatSmoothingLabel(float value) {
     return FormatFloatSliderLabel(value, 100);
+}
+
+QString FormatOpacityLabel(float value) {
+    return QStringLiteral("%1%").arg(std::lround(value * 100.0f));
+}
+
+// Backdrop colours are opaque RGB, so their editor drops the alpha digits.
+QString FormatRgbColor(std::uint32_t color) {
+    return QColor::fromRgb(color).name(QColor::HexRgb).toUpper();
+}
+
+QString ColorButtonStyle(std::uint32_t color) {
+    return QStringLiteral("QPushButton { background-color: %1; border: 1px solid #2E3A4A; }").arg(FormatRgbColor(color));
+}
+
+// A hex field and a swatch button that opens a colour picker.
+QWidget* MakeColorRow(QLineEdit*& edit, QPushButton*& button, const char* name, QWidget* parent) {
+    auto* row = new QWidget(parent);
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+    edit = new QLineEdit(row);
+    edit->setObjectName(QStringLiteral("%1Edit").arg(QString::fromUtf8(name)));
+    edit->setMaxLength(10);
+    edit->setFixedWidth(kNumberEditWidth + 16);
+    layout->addWidget(edit);
+    button = new QPushButton(row);
+    button->setObjectName(QStringLiteral("%1Button").arg(QString::fromUtf8(name)));
+    button->setFixedSize(24, 24);
+    button->setToolTip(QStringLiteral("Pick a color"));
+    layout->addWidget(button);
+    layout->addStretch(1);
+    return row;
 }
 
 }  // namespace
@@ -451,7 +488,8 @@ void SettingsDialogQt::buildViewPage() {
     drawCursorSizeLabel_ = MakeValueLabel("drawCursorSizeLabel", page);
     AddFormRow(cursor, QStringLiteral("Dot Size"), MakeSliderRow(drawCursorSizeSlider_, drawCursorSizeLabel_, kValueLabelWidth, page));
 
-    QFormLayout* canvas = AddFormGroup(pageLayout, QStringLiteral("Canvas"), page);
+    canvasForm_ = AddFormGroup(pageLayout, QStringLiteral("Canvas"), page);
+    QFormLayout* canvas = canvasForm_;
     canvasBackdropCombo_ = new QComboBox(page);
     canvasBackdropCombo_->setObjectName(QStringLiteral("canvasBackdropCombo"));
     canvasBackdropCombo_->setToolTip(QStringLiteral(
@@ -468,6 +506,15 @@ void SettingsDialogQt::buildViewPage() {
         backdropModel->item(canvasBackdropCombo_->count() - 1)->setEnabled(WindowBackdropSupported(backdrop));
     }
     AddFormRow(canvas, QStringLiteral("Background"), canvasBackdropCombo_);
+    AddFormRow(canvas, QStringLiteral("Color"), MakeColorRow(canvasColorEdit_, canvasColorButton_, "canvasColor", page));
+    AddFormRow(canvas, QStringLiteral("Tint Color"),
+        MakeColorRow(acrylicTintColorEdit_, acrylicTintColorButton_, "acrylicTintColor", page));
+    acrylicTintOpacitySlider_ = MakeSlider("acrylicTintOpacitySlider", 0, 100, page);
+    acrylicTintOpacitySlider_->setToolTip(QStringLiteral(
+        "How much of the tint color covers the blurred desktop. Windows sets the blur itself."));
+    acrylicTintOpacityLabel_ = MakeValueLabel("acrylicTintOpacityLabel", page);
+    AddFormRow(canvas, QStringLiteral("Tint Opacity"),
+        MakeSliderRow(acrylicTintOpacitySlider_, acrylicTintOpacityLabel_, kValueLabelWidth, page));
 
     QFormLayout* toolbar = AddFormGroup(pageLayout, QStringLiteral("Toolbar"), page);
     autoHideToolbarCheck_ = new QCheckBox(QStringLiteral("Auto-hide toolbar"), page);
@@ -501,7 +548,22 @@ void SettingsDialogQt::buildViewPage() {
         settings::Settings candidate = settings_;
         candidate.canvasBackdrop = static_cast<settings::CanvasBackdrop>(index);
         persist(std::move(candidate));
+        refreshBackdropControls();
     });
+    connect(canvasColorEdit_, &QLineEdit::editingFinished, this, [this] {
+        applyBackdropColorEdit(canvasColorEdit_, &settings::Settings::canvasColor);
+    });
+    connect(acrylicTintColorEdit_, &QLineEdit::editingFinished, this, [this] {
+        applyBackdropColorEdit(acrylicTintColorEdit_, &settings::Settings::acrylicTintColor);
+    });
+    connect(canvasColorButton_, &QPushButton::clicked, this, [this] {
+        pickBackdropColor(&settings::Settings::canvasColor);
+    });
+    connect(acrylicTintColorButton_, &QPushButton::clicked, this, [this] {
+        pickBackdropColor(&settings::Settings::acrylicTintColor);
+    });
+    connectScaledSlider(acrylicTintOpacitySlider_, &settings::Settings::acrylicTintOpacity, 100.0f,
+        acrylicTintOpacityLabel_, FormatOpacityLabel);
     connectScaledSlider(drawCursorSizeSlider_, &settings::Settings::drawCursorSize, 1.0f, drawCursorSizeLabel_, FormatPixelLabel);
     connectCheck(autoHideToolbarCheck_, &settings::Settings::autoHideToolbar);
     for (std::size_t index = 0; index < settings::kZoomPresetCount; ++index) {
@@ -730,6 +792,7 @@ void SettingsDialogQt::refreshOptionControls() {
     const bool dotCursor = settings_.drawCursorKind == settings::DrawCursorKind::Dot;
     drawCursorSizeSlider_->setEnabled(dotCursor);
     drawCursorSizeLabel_->setEnabled(dotCursor);
+    refreshBackdropControls();
 
     for (std::size_t index = 0; index < settings::kZoomPresetCount; ++index) {
         const QSignalBlocker blockEdit(zoomPresetEdits_[index]);
@@ -1115,6 +1178,43 @@ void SettingsDialogQt::applyTextSizePresetEdit(QLineEdit* edit, std::size_t inde
     }
 }
 
+void SettingsDialogQt::applyBackdropColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field) {
+    if (const auto parsed = ParseHexColor(edit->text()); parsed.has_value()) {
+        settings::Settings candidate = settings_;
+        candidate.*field = *parsed | 0xFF000000U;
+        persist(std::move(candidate));
+    }
+    refreshBackdropControls();
+}
+
+void SettingsDialogQt::pickBackdropColor(std::uint32_t settings::Settings::*field) {
+    const QColor picked = QColorDialog::getColor(QColor::fromRgb(settings_.*field), this, QStringLiteral("Canvas Color"));
+    if (!picked.isValid()) {
+        return;
+    }
+    settings::Settings candidate = settings_;
+    candidate.*field = picked.rgb() | 0xFF000000U;
+    persist(std::move(candidate));
+    refreshBackdropControls();
+}
+
+void SettingsDialogQt::refreshBackdropControls() {
+    const QSignalBlocker blockColor(canvasColorEdit_);
+    const QSignalBlocker blockTint(acrylicTintColorEdit_);
+    const QSignalBlocker blockOpacity(acrylicTintOpacitySlider_);
+    canvasColorEdit_->setText(FormatRgbColor(settings_.canvasColor));
+    canvasColorButton_->setStyleSheet(ColorButtonStyle(settings_.canvasColor));
+    acrylicTintColorEdit_->setText(FormatRgbColor(settings_.acrylicTintColor));
+    acrylicTintColorButton_->setStyleSheet(ColorButtonStyle(settings_.acrylicTintColor));
+    acrylicTintOpacitySlider_->setValue(static_cast<int>(std::lround(settings_.acrylicTintOpacity * 100.0f)));
+    acrylicTintOpacityLabel_->setText(FormatOpacityLabel(settings_.acrylicTintOpacity));
+
+    const bool solid = settings_.canvasBackdrop == settings::CanvasBackdrop::Solid;
+    const bool acrylic = settings_.canvasBackdrop == settings::CanvasBackdrop::Acrylic;
+    canvasForm_->setRowVisible(canvasColorEdit_->parentWidget(), solid);
+    canvasForm_->setRowVisible(acrylicTintColorEdit_->parentWidget(), acrylic);
+    canvasForm_->setRowVisible(acrylicTintOpacitySlider_->parentWidget(), acrylic);
+}
 
 void SettingsDialogQt::applyAutoSaveSlider() {
     const unsigned int seconds = AutoSaveBucket(autoSaveSlider_->value());

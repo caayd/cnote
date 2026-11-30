@@ -916,9 +916,9 @@ void QtMainWindow::ApplySettingsToShell() {
     }
     if (appliedBackdrop_ != settings_.canvasBackdrop) {
         appliedBackdrop_ = settings_.canvasBackdrop;
-        canvas_->SetTransparentBackdrop(
-            ui::ApplyWindowBackdrop(*this, settings_.canvasBackdrop) != settings::CanvasBackdrop::Solid);
+        effectiveBackdrop_ = ui::ApplyWindowBackdrop(*this, settings_.canvasBackdrop);
     }
+    canvas_->SetBackdropFill(ui::CanvasBackdropFill(settings_, effectiveBackdrop_));
     appliedSettings_ = settings_;
 }
 

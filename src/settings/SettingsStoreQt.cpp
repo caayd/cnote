@@ -913,6 +913,27 @@ Settings SettingsStoreQt::ParseText(std::string_view text) {
             continue;
         }
 
+        if (key == "canvas_color") {
+            if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
+                settings.canvasColor = *parsed | 0xFF000000U;
+            }
+            continue;
+        }
+
+        if (key == "acrylic_tint_color") {
+            if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
+                settings.acrylicTintColor = *parsed | 0xFF000000U;
+            }
+            continue;
+        }
+
+        if (key == "acrylic_tint_opacity") {
+            if (const auto parsed = ParseFloat(value); parsed.has_value()) {
+                settings.acrylicTintOpacity = std::clamp(*parsed, 0.0f, 1.0f);
+            }
+            continue;
+        }
+
         if (key == "input_spacing") {
             if (const auto parsed = ParseFloat(value); parsed.has_value()) {
                 settings.inputSpacing = std::clamp(*parsed, 0.05f, 4.05f);
@@ -1123,6 +1144,11 @@ std::string SettingsStoreQt::Serialize(const Settings& settings) {
     output << "draw_cursor_kind=" << DrawCursorKindConfigName(settings.drawCursorKind) << '\n';
     output << "draw_cursor_size=" << settings.drawCursorSize << '\n';
     output << "canvas_backdrop=" << CanvasBackdropConfigName(settings.canvasBackdrop) << '\n';
+    output << "canvas_color=" << std::hex << std::uppercase << settings.canvasColor
+           << std::dec << std::nouppercase << '\n';
+    output << "acrylic_tint_color=" << std::hex << std::uppercase << settings.acrylicTintColor
+           << std::dec << std::nouppercase << '\n';
+    output << "acrylic_tint_opacity=" << settings.acrylicTintOpacity << '\n';
     output << "input_smoothing=" << settings.inputSmoothing << '\n';
     output << "input_spacing=" << settings.inputSpacing << '\n';
     output << "stroke_smoothing=" << settings.strokeSmoothing << '\n';

@@ -36,6 +36,9 @@ inline constexpr std::array<std::uint32_t, 10> kDefaultPageColors {
     0xFF090D12U,
 };
 
+// Reference App::PaintCanvas canvas backdrop: RGB(22, 26, 33).
+inline constexpr std::uint32_t kDefaultCanvasColor = 0xFF161A21U;
+
 // Portable restatements of the legacy App enums that the settings file stores.
 enum class Tool {
     Select,
@@ -53,9 +56,10 @@ enum class DrawCursorKind {
     PrecisionCrosshair,
 };
 
-// What shows through the canvas around the pages.  Solid paints the reference
-// backdrop colour; the others clear it so the desktop shows through, as is
-// (Transparent) or as a blur of whatever lies behind the window (Acrylic).
+// What shows through the canvas around the pages.  Solid paints
+// canvasColor; the others clear it so the desktop shows through, as is
+// (Transparent) or as a blur of whatever lies behind the window (Acrylic),
+// under acrylicTintColor at acrylicTintOpacity.
 // ui::WindowBackdropSupported says which ones this system can show.
 enum class CanvasBackdrop {
     Solid,
@@ -120,6 +124,11 @@ struct Settings {
     DrawCursorKind drawCursorKind = DrawCursorKind::Dot;
     float drawCursorSize = 8.0f;
     CanvasBackdrop canvasBackdrop = CanvasBackdrop::Solid;
+    // Opaque RGB (alpha is always 0xFF).  The tint opacity runs 0..1; 0 shows
+    // the system acrylic material untouched.
+    std::uint32_t canvasColor = kDefaultCanvasColor;
+    std::uint32_t acrylicTintColor = kDefaultCanvasColor;
+    float acrylicTintOpacity = 0.0f;
     float inputSpacing = 0.85f;
     float inputSmoothing = 0.3f;
     float strokeSmoothing = 0.55f;
