@@ -400,9 +400,21 @@ private:
 
 struct DecodeNode { int child[2] = {-1, -1}; int symbol = -1; };
 
-// Rebuilds `tree` from one 256-byte length table, reusing its capacity across
-// blocks.
-bool BuildTree(std::span<const std::uint8_t> table, std::vector<DecodeNode>& tree) {
+// Codes up to kFastBits long decode with one lookup of the next kFastBits
+// bits; longer (rare) codes walk the tree.  Entries are (symbol << 4) | length,
+// 0 for "no code this short".
+constexpr unsigned kFastBits = 12U;
+
+// One block's decoder: the tree for every code and the fast table for the
+// short ones.  Reused across blocks and chunks.
+struct DecodeTables {
+    std::vector<DecodeNode> tree;
+    std::array<std::uint16_t, std::size_t { 1 } << kFastBits> fast {};
+};
+
+// Rebuilds `tables` from one 256-byte length table, reusing their capacity
+// across blocks.
+bool BuildTables(std::span<const std::uint8_t> table, DecodeTables& tables) {
     if (table.size() < kTableBytes) return false;
     std::array<std::uint8_t, kSymbolCount> lengths{};
     for (std::size_t i = 0; i != kTableBytes; ++i) {
@@ -419,8 +431,10 @@ bool BuildTree(std::span<const std::uint8_t> table, std::vector<DecodeNode>& tre
         code = (code + count[length - 1]) << 1U;
         next[length] = code;
     }
+    std::vector<DecodeNode>& tree = tables.tree;
     tree.clear();
     tree.push_back({});
+    tables.fast.fill(0);
     for (std::size_t symbol = 0; symbol != kSymbolCount; ++symbol) {
         const unsigned length = lengths[symbol];
         if (length == 0) continue;
@@ -438,85 +452,117 @@ bool BuildTree(std::span<const std::uint8_t> table, std::vector<DecodeNode>& tre
         }
         if (tree[node].symbol >= 0 || tree[node].child[0] >= 0 || tree[node].child[1] >= 0) return false;
         tree[node].symbol = static_cast<int>(symbol);
+        if (length <= kFastBits) {
+            // Every kFastBits-bit window that starts with this code.
+            const unsigned spare = kFastBits - length;
+            const std::uint16_t entry = static_cast<std::uint16_t>((symbol << 4U) | length);
+            const std::size_t first = static_cast<std::size_t>(symbolCode) << spare;
+            std::fill_n(tables.fast.begin() + static_cast<std::ptrdiff_t>(first), std::size_t { 1 } << spare, entry);
+        }
     }
     return true;
 }
-// Reserves room for `required` decoded bytes, growing geometrically but never
-// past `limit` (the declared payload size).
-void ReserveDecoded(std::vector<std::uint8_t>& output, std::size_t required, std::size_t limit) {
-    if (output.capacity() >= required) return;
-    output.reserve(std::min(limit, std::max(required, output.capacity() * 2U)));
+
+// Grows `output` (whose first `used` bytes are decoded) to hold `required`
+// bytes, geometrically but never past `limit` (the declared payload size).
+void GrowDecoded(std::vector<std::uint8_t>& output, std::size_t required, std::size_t limit) {
+    if (output.size() >= required) return;
+    const std::size_t target = std::min(limit, std::max(required, output.size() * 2U));
+    if (output.capacity() < target) output.reserve(target);
+    output.resize(target);
 }
 
 // Decodes `expectedSize` bytes of one chunk body directly into `output`, which
-// may already hold earlier chunks.  The tree scratch is reused across blocks,
-// and output growth is capped at the payload the header declares, so load
-// working memory is the payload plus fixed scratch instead of a staged second
-// copy.
+// may already hold earlier chunks.  The tables are reused across blocks, and
+// output growth is capped at the payload the header declares, so load working
+// memory is the payload plus fixed scratch instead of a staged second copy.
 bool DecodeStream(
     std::span<const std::uint8_t> stream,
     std::uint64_t expectedSize,
     std::vector<std::uint8_t>& output,
-    std::vector<DecodeNode>& tree) {
+    DecodeTables& tables) {
     if (expectedSize > std::numeric_limits<std::size_t>::max()) return false;
     const std::size_t expected = static_cast<std::size_t>(expectedSize);
     if (expected > output.max_size() - output.size()) return false;
     const std::size_t base = output.size();
     const std::size_t limit = base + expected;
+    // Bytes decoded so far; output.size() runs ahead of it as growth room.
+    std::size_t used = base;
+    const auto finish = [&output, &used](bool ok) {
+        output.resize(used);
+        return ok;
+    };
     std::size_t tableOffset = 0;
-    while (output.size() - base < expected) {
-        if (stream.size() < tableOffset || stream.size() - tableOffset < kTableBytes) return false;
-        if (!BuildTree(stream.subspan(tableOffset, kTableBytes), tree)) return false;
+    while (used - base < expected) {
+        if (stream.size() < tableOffset || stream.size() - tableOffset < kTableBytes) return finish(false);
+        if (!BuildTables(stream.subspan(tableOffset, kTableBytes), tables)) return finish(false);
         tableOffset += kTableBytes;
         BitReader bits(stream.subspan(tableOffset));
-        if (!bits.Init()) return false;
+        if (!bits.Init()) return finish(false);
         std::size_t producedInBlock = 0;
-        while (output.size() - base < expected && producedInBlock < 65536U) {
+        while (used - base < expected && producedInBlock < 65536U) {
             std::uint32_t value = 0;
-            int node = 0;
-            while (tree[node].symbol < 0) {
-                if (!bits.ReadBits(1, value)) return false;
-                const int next = tree[node].child[value & 1U];
-                if (next < 0) return false;
-                node = next;
+            int symbol = -1;
+            // The reader keeps at least 16 bits buffered, so the window is
+            // always complete.
+            if (!bits.PeekBits(kFastBits, value)) return finish(false);
+            if (const std::uint16_t entry = tables.fast[value]; entry != 0) {
+                if (!bits.ReadBits(entry & 15U, value)) return finish(false);
+                symbol = entry >> 4U;
+            } else {
+                int node = 0;
+                while (tables.tree[node].symbol < 0) {
+                    if (!bits.ReadBits(1, value)) return finish(false);
+                    const int next = tables.tree[node].child[value & 1U];
+                    if (next < 0) return finish(false);
+                    node = next;
+                }
+                symbol = tables.tree[node].symbol;
             }
-            const int symbol = tree[node].symbol;
             if (symbol < 256) {
-                ReserveDecoded(output, output.size() + 1U, limit);
-                output.push_back(static_cast<std::uint8_t>(symbol));
+                GrowDecoded(output, used + 1U, limit);
+                output[used++] = static_cast<std::uint8_t>(symbol);
                 ++producedInBlock;
                 continue;
             }
             const unsigned offsetBits = static_cast<unsigned>((symbol - 256) >> 4);
-            if (offsetBits > 15U || !bits.PeekBits(offsetBits, value)) return false;
+            if (offsetBits > 15U || !bits.PeekBits(offsetBits, value)) return finish(false);
             const std::size_t offset = (std::size_t{1} << offsetBits) + value;
             unsigned lengthCode = static_cast<unsigned>((symbol - 256) & 15);
             if (lengthCode == 15U) {
                 std::uint8_t extra = 0;
-                if (!bits.ReadByte(extra)) return false;
+                if (!bits.ReadByte(extra)) return finish(false);
                 lengthCode = extra + 15U;
                 if (lengthCode == 270U) {
                     std::uint32_t low = 0;
-                    if (!bits.ReadRaw16(low)) return false;
+                    if (!bits.ReadRaw16(low)) return finish(false);
                     lengthCode = low;
                     if (lengthCode == 0) {
                         std::uint32_t high = 0;
-                        if (!bits.ReadRaw16(low) || !bits.ReadRaw16(high)) return false;
+                        if (!bits.ReadRaw16(low) || !bits.ReadRaw16(high)) return finish(false);
                         lengthCode = (high << 16U) | low;
                     }
                 }
             }
             const std::uint64_t length = static_cast<std::uint64_t>(lengthCode) + 3U;
-            if (offset == 0 || offset > output.size()
-                || length > expected - (output.size() - base)) return false;
-            if (!bits.ReadBits(offsetBits, value)) return false;
-            ReserveDecoded(output, output.size() + static_cast<std::size_t>(length), limit);
-            for (std::uint64_t i = 0; i != length; ++i) output.push_back(output[output.size() - offset]);
-            producedInBlock += static_cast<std::size_t>(length);
+            if (offset == 0 || offset > used || length > expected - (used - base)) return finish(false);
+            if (!bits.ReadBits(offsetBits, value)) return finish(false);
+            const std::size_t count = static_cast<std::size_t>(length);
+            GrowDecoded(output, used + count, limit);
+            std::uint8_t* destination = output.data() + used;
+            const std::uint8_t* source = destination - offset;
+            if (offset >= count) {
+                std::copy_n(source, count, destination);
+            } else {
+                // Overlapping: the match repeats bytes it is writing.
+                for (std::size_t i = 0; i != count; ++i) destination[i] = source[i];
+            }
+            used += count;
+            producedInBlock += count;
         }
         tableOffset += bits.BoundaryPosition();
     }
-    return true;
+    return finish(true);
 }
 
 // Appends one chunk body to `output`; a body whose size equals the expected
@@ -525,14 +571,14 @@ bool DecodeChunkInto(
     std::span<const std::uint8_t> body,
     std::size_t expectedSize,
     std::vector<std::uint8_t>& output,
-    std::vector<DecodeNode>& tree) {
+    DecodeTables& tables) {
     if (body.size() == expectedSize) {
         const std::size_t limit = output.size() + body.size();
-        ReserveDecoded(output, limit, limit);
+        if (output.capacity() < limit) output.reserve(limit);
         output.insert(output.end(), body.begin(), body.end());
         return true;
     }
-    return DecodeStream(body, expectedSize, output, tree);
+    return DecodeStream(body, expectedSize, output, tables);
 }
 
 }  // namespace
@@ -642,7 +688,7 @@ std::optional<std::vector<std::uint8_t>> DecompressXpressBuffer(
         // One block's tree is the decoder's only scratch, reused across every
         // block and chunk: the working set is the payload the header declares
         // plus that fixed table, never a second staged copy.
-        std::vector<DecodeNode> tree;
+        DecodeTables tables;
         // `size` comes from the file header, so never reserve it unconditionally:
         // a forged multi-gigabyte size on a tiny input must fail on bounds, not
         // commit a huge allocation. Cap the hint by what the stored body could
@@ -654,10 +700,10 @@ std::optional<std::vector<std::uint8_t>> DecompressXpressBuffer(
         output.reserve(std::min<std::size_t>(size, reserveHint));
         if (!multiChunk) {
             if (bodySize != available) return std::nullopt;
-            if (!DecodeChunkInto(input.subspan(kHeaderBytes), size, output, tree)) return std::nullopt;
+            if (!DecodeChunkInto(input.subspan(kHeaderBytes), size, output, tables)) return std::nullopt;
             return output;
         }
-        if (!DecodeChunkInto(input.subspan(kHeaderBytes, bodySize), kChunkSize, output, tree)) return std::nullopt;
+        if (!DecodeChunkInto(input.subspan(kHeaderBytes, bodySize), kChunkSize, output, tables)) return std::nullopt;
         std::size_t offset = kHeaderBytes + bodySize;
         std::uint64_t remaining = size - kChunkSize;
         while (remaining > 0) {
@@ -667,7 +713,7 @@ std::optional<std::vector<std::uint8_t>> DecompressXpressBuffer(
             if (nextBodySize > input.size() - offset) return std::nullopt;
             const std::size_t chunkExpected = static_cast<std::size_t>(
                 std::min<std::uint64_t>(remaining, kChunkSize));
-            if (!DecodeChunkInto(input.subspan(offset, nextBodySize), chunkExpected, output, tree)) return std::nullopt;
+            if (!DecodeChunkInto(input.subspan(offset, nextBodySize), chunkExpected, output, tables)) return std::nullopt;
             offset += nextBodySize;
             remaining -= chunkExpected;
         }
