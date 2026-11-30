@@ -3,6 +3,9 @@
 #include <QGuiApplication>
 #include <QWidget>
 
+#include <algorithm>
+#include <cmath>
+
 #if defined(Q_OS_WIN)
 #include <QOperatingSystemVersion>
 
@@ -109,6 +112,21 @@ settings::CanvasBackdrop ApplyWindowBackdrop(QWidget& window, settings::CanvasBa
     static_cast<void>(window);
 #endif
     return effective;
+}
+
+std::uint32_t CanvasBackdropFill(const settings::Settings& settings, settings::CanvasBackdrop effective) {
+    switch (effective) {
+    case settings::CanvasBackdrop::Solid:
+        return settings.canvasColor | 0xFF000000U;
+    case settings::CanvasBackdrop::Transparent:
+        return 0U;
+    case settings::CanvasBackdrop::Acrylic: {
+        const auto alpha = static_cast<std::uint32_t>(
+            std::lround(std::clamp(settings.acrylicTintOpacity, 0.0f, 1.0f) * 255.0f));
+        return (alpha << 24U) | (settings.acrylicTintColor & 0x00FFFFFFU);
+    }
+    }
+    return settings.canvasColor | 0xFF000000U;
 }
 
 }  // namespace cnote::ui

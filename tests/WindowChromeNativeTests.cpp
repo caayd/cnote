@@ -251,7 +251,7 @@ void TestBackdrop(const NativeWindow& native, cnote::settings::CanvasBackdrop re
     const CanvasBackdrop effective = cnote::ui::WindowBackdropSupported(requested) ? requested : CanvasBackdrop::Solid;
     const bool clear = effective != CanvasBackdrop::Solid;
     cnote::ui::CanvasWidget* canvas = native.window.Canvas();
-    Check(canvas->TransparentBackdrop() == clear, "the canvas backdrop follows the setting");
+    Check((canvas->BackdropFill() >> 24U) == (clear ? 0U : 0xFFU), "the canvas backdrop follows the setting");
     // A canvas point clear of every page (and of the chrome overlays), zoomed
     // out until the pages leave one.  The window is rendered the way the
     // backing store composes it: no widget fills a background.

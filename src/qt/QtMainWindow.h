@@ -338,8 +338,10 @@ private:
     bool quickSizePending_ = false;
     settings::Tool quickSizePendingTool_ = settings::Tool::Draw;
     float quickSizeBaseline_ = 0.0f;
-    // The canvas_backdrop last handed to ui::ApplyWindowBackdrop.
+    // The canvas_backdrop last handed to ui::ApplyWindowBackdrop, and the one
+    // it put in effect.
     std::optional<settings::CanvasBackdrop> appliedBackdrop_ {};
+    settings::CanvasBackdrop effectiveBackdrop_ = settings::CanvasBackdrop::Solid;
     settings::Tool activeTool_ = settings::Tool::Draw;
     std::vector<std::uint32_t> recentPageColors_ {};
     std::vector<QAction*> toolShortcutActions_ {};

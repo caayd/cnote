@@ -12,6 +12,7 @@
 class QCheckBox;
 class QCloseEvent;
 class QComboBox;
+class QFormLayout;
 class QHideEvent;
 class QKeyEvent;
 class QLabel;
@@ -27,7 +28,8 @@ namespace cnote::ui {
 // six categories: Palette (palette add/remove, HSL + hex colour editing, saved
 // palettes), Drawing (stroke stabilization/spacing/smoothing, dashes, scratch
 // to erase), Sizes (quick-size maximum, brush and text size presets), View
-// (draw cursor, toolbar auto-hide, zoom presets), Documents (default page size,
+// (draw cursor, canvas backdrop with its colour or acrylic tint, toolbar
+// auto-hide, zoom presets), Documents (default page size,
 // auto-save interval, PDF embedding) and Shortcuts (capture for every action in
 // KeyBindingQt).
 //
@@ -155,6 +157,12 @@ private:
     void applyBrushSizePresetEdit(bool normalizeText);
     void applyAutoSaveSlider();
     void applyTextSizePresetEdit(QLineEdit* edit, std::size_t index, bool normalizeText);
+    // Commits `edit`'s hex text (#RRGGBB, made opaque) to `field`; invalid
+    // text restores the stored colour.
+    void applyBackdropColorEdit(QLineEdit* edit, std::uint32_t settings::Settings::*field);
+    void pickBackdropColor(std::uint32_t settings::Settings::*field);
+    // Shows the colour row for Solid and the tint rows for Acrylic.
+    void refreshBackdropControls();
     void cancelShortcutCapture();
 
     [[nodiscard]] std::optional<std::size_t> selectedSavedPaletteIndex() const;
@@ -197,6 +205,13 @@ private:
     QLabel* strokeSmoothingLabel_ = nullptr;
     QComboBox* drawCursorKindCombo_ = nullptr;
     QComboBox* canvasBackdropCombo_ = nullptr;
+    QFormLayout* canvasForm_ = nullptr;
+    QLineEdit* canvasColorEdit_ = nullptr;
+    QPushButton* canvasColorButton_ = nullptr;
+    QLineEdit* acrylicTintColorEdit_ = nullptr;
+    QPushButton* acrylicTintColorButton_ = nullptr;
+    QSlider* acrylicTintOpacitySlider_ = nullptr;
+    QLabel* acrylicTintOpacityLabel_ = nullptr;
     QComboBox* defaultPageSizeCombo_ = nullptr;
     QSlider* drawCursorSizeSlider_ = nullptr;
     QLabel* drawCursorSizeLabel_ = nullptr;

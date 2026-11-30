@@ -2,6 +2,8 @@
 
 #include "settings/SettingsStoreQt.h"
 
+#include <cstdint>
+
 class QWidget;
 
 namespace cnote::ui {
@@ -18,5 +20,11 @@ namespace cnote::ui {
 // drops the window's system menu (WS_SYSMENU) while it is on, or the DWM would
 // draw its own caption buttons through the clear canvas.
 settings::CanvasBackdrop ApplyWindowBackdrop(QWidget& window, settings::CanvasBackdrop backdrop);
+
+// The ARGB the canvas paints around the pages for the backdrop in effect
+// (ApplyWindowBackdrop's result): Solid is settings.canvasColor, Transparent
+// is clear, and Acrylic is settings.acrylicTintColor at its tint opacity over
+// the system material.
+[[nodiscard]] std::uint32_t CanvasBackdropFill(const settings::Settings& settings, settings::CanvasBackdrop effective);
 
 }  // namespace cnote::ui

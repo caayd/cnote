@@ -55,8 +55,6 @@ using render::PageObjectBounds;
 
 namespace {
 
-// Reference App::PaintCanvas canvas backdrop: RGB(22, 26, 33).
-constexpr std::uint32_t kCanvasBackdrop = 0xFF161A21U;
 // Reference App::PaintPage page border: 1 px RGB(94, 105, 121).
 constexpr std::uint32_t kPageBorderColor = 0xFF5E6979U;
 
@@ -2742,14 +2740,11 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    if (transparentBackdrop_) {
-        // The window's backdrop (ui::ApplyWindowBackdrop) shows around the pages.
-        painter.setCompositionMode(QPainter::CompositionMode_Source);
-        painter.fillRect(event->rect(), Qt::transparent);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    } else {
-        painter.fillRect(event->rect(), QColor::fromRgba(kCanvasBackdrop));
-    }
+    // Source replaces what the backing store holds, so a translucent fill
+    // leaves the window's backdrop (ui::ApplyWindowBackdrop) under it.
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(event->rect(), QColor::fromRgba(backdropFill_));
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     if (!loadingLabel_.isEmpty()) {
         // A document is opening in the background: no page of the one it
         // replaces, and no blank page that would flash before it.
@@ -5238,13 +5233,13 @@ void CanvasWidget::SetEraseBrushSize(float brushSize) {
     }
 }
 
-void CanvasWidget::SetTransparentBackdrop(bool transparent) {
-    if (transparent == transparentBackdrop_) {
+void CanvasWidget::SetBackdropFill(std::uint32_t argb) {
+    if (argb == backdropFill_) {
         return;
     }
-    transparentBackdrop_ = transparent;
-    // A clear backdrop no longer covers the widget.
-    setAttribute(Qt::WA_OpaquePaintEvent, !transparent);
+    backdropFill_ = argb;
+    // A translucent backdrop no longer covers the widget.
+    setAttribute(Qt::WA_OpaquePaintEvent, (argb >> 24U) == 0xFFU);
     update();
 }
 

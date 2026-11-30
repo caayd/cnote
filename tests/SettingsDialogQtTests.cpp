@@ -140,6 +140,9 @@ void ControlInventory(const std::filesystem::path& scratch) {
             { "drawCursorKindCombo", "View" },
             { "drawCursorSizeSlider", "View" },
             { "canvasBackdropCombo", "View" },
+            { "canvasColorEdit", "View" },
+            { "acrylicTintColorEdit", "View" },
+            { "acrylicTintOpacitySlider", "View" },
             { "autoHideToolbarCheck", "View" },
             { "zoomPresetEdit1", "View" },
             { "defaultPageSizeCombo", "Documents" },
@@ -382,11 +385,31 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     Check(cursorSize->isEnabled(), "cursor size re-enables for the dot");
 
     auto* backdrop = Find<QComboBox>(dialog, "canvasBackdropCombo");
+    auto* canvasColor = Find<QLineEdit>(dialog, "canvasColorEdit");
+    auto* tintColor = Find<QLineEdit>(dialog, "acrylicTintColorEdit");
+    auto* tintOpacity = Find<QSlider>(dialog, "acrylicTintOpacitySlider");
+    const auto rowShown = [](QWidget* field) { return !field->parentWidget()->isHidden(); };
     backdrop->setCurrentIndex(static_cast<int>(s::CanvasBackdrop::Acrylic));
     Check(settings.canvasBackdrop == s::CanvasBackdrop::Acrylic, "backdrop combo selects acrylic");
+    Check(!rowShown(canvasColor) && rowShown(tintColor) && rowShown(tintOpacity), "acrylic shows only the tint rows");
+    tintOpacity->setValue(40);
+    Check(settings.acrylicTintOpacity == 0.4f, "tint opacity slider applies");
+    tintColor->setText(QStringLiteral("#112233"));
+    tintColor->editingFinished();
+    Check(settings.acrylicTintColor == 0xFF112233U, "tint color hex applies");
     backdrop->setCurrentIndex(static_cast<int>(s::CanvasBackdrop::Solid));
     Check(settings.canvasBackdrop == s::CanvasBackdrop::Solid, "backdrop combo restores solid");
+    Check(rowShown(canvasColor) && !rowShown(tintColor) && !rowShown(tintOpacity), "solid shows only the color row");
+    canvasColor->setText(QStringLiteral("nope"));
+    canvasColor->editingFinished();
+    Check(settings.canvasColor == s::kDefaultCanvasColor && canvasColor->text() == QStringLiteral("#161A21"),
+        "invalid canvas color keeps and restores the value");
+    canvasColor->setText(QStringLiteral("#80AABBCC"));
+    canvasColor->editingFinished();
+    Check(settings.canvasColor == 0xFFAABBCCU && canvasColor->text() == QStringLiteral("#AABBCC"),
+        "canvas color applies opaque");
     backdrop->setCurrentIndex(static_cast<int>(s::CanvasBackdrop::Transparent));
+    Check(!rowShown(canvasColor) && !rowShown(tintColor) && !rowShown(tintOpacity), "transparent shows no color rows");
 
     auto* pageSize = Find<QComboBox>(dialog, "defaultPageSizeCombo");
     pageSize->setCurrentIndex(5);
@@ -450,6 +473,9 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     Check(reloaded.defaultPageSizePreset == settings.defaultPageSizePreset, "default page size preset persisted");
     Check(reloaded.autoHideToolbar && !reloaded.embedProjectInExportedPdfs && !reloaded.scratchToErase, "toggles persisted");
     Check(reloaded.canvasBackdrop == s::CanvasBackdrop::Transparent, "canvas backdrop persisted");
+    Check(reloaded.canvasColor == 0xFFAABBCCU && reloaded.acrylicTintColor == 0xFF112233U
+            && reloaded.acrylicTintOpacity == 0.4f,
+        "canvas colors persisted");
 }
 
 // 4. Shortcut capture, duplicate clearing, Escape.
