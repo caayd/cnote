@@ -225,6 +225,9 @@ private:
     void ApplyPendingTextStyle();
     void ApplyToolToCanvas();
     void ApplyStrokeStyle();
+    // Paints the canvas backdrop for the settings, the backdrop in effect and
+    // whether the DWM shows the window as active (ui::CanvasBackdropFill).
+    void ApplyBackdropFill();
     void ResetView();
     void ApplyZoomPreset(std::size_t index);
     // Zoom anchor in canvas coordinates (reference App::ApplyZoomPreset,
@@ -342,6 +345,9 @@ private:
     // it put in effect.
     std::optional<settings::CanvasBackdrop> appliedBackdrop_ {};
     settings::CanvasBackdrop effectiveBackdrop_ = settings::CanvasBackdrop::Solid;
+    // The activation state last passed to the DWM through WM_NCACTIVATE: an
+    // inactive window gets the acrylic backdrop's solid fallback.
+    bool dwmActive_ = false;
     settings::Tool activeTool_ = settings::Tool::Draw;
     std::vector<std::uint32_t> recentPageColors_ {};
     std::vector<QAction*> toolShortcutActions_ {};

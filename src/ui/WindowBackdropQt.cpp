@@ -114,15 +114,16 @@ settings::CanvasBackdrop ApplyWindowBackdrop(QWidget& window, settings::CanvasBa
     return effective;
 }
 
-std::uint32_t CanvasBackdropFill(const settings::Settings& settings, settings::CanvasBackdrop effective) {
+std::uint32_t CanvasBackdropFill(const settings::Settings& settings, settings::CanvasBackdrop effective, bool windowActive) {
     switch (effective) {
     case settings::CanvasBackdrop::Solid:
         return settings.canvasColor | 0xFF000000U;
     case settings::CanvasBackdrop::Transparent:
         return 0U;
     case settings::CanvasBackdrop::Acrylic: {
-        const auto alpha = static_cast<std::uint32_t>(
-            std::lround(std::clamp(settings.acrylicTintOpacity, 0.0f, 1.0f) * 255.0f));
+        const auto alpha = windowActive
+            ? static_cast<std::uint32_t>(std::lround(std::clamp(settings.acrylicTintOpacity, 0.0f, 1.0f) * 255.0f))
+            : 0xFFU;
         return (alpha << 24U) | (settings.acrylicTintColor & 0x00FFFFFFU);
     }
     }

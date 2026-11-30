@@ -918,8 +918,12 @@ void QtMainWindow::ApplySettingsToShell() {
         appliedBackdrop_ = settings_.canvasBackdrop;
         effectiveBackdrop_ = ui::ApplyWindowBackdrop(*this, settings_.canvasBackdrop);
     }
-    canvas_->SetBackdropFill(ui::CanvasBackdropFill(settings_, effectiveBackdrop_));
+    ApplyBackdropFill();
     appliedSettings_ = settings_;
+}
+
+void QtMainWindow::ApplyBackdropFill() {
+    canvas_->SetBackdropFill(ui::CanvasBackdropFill(settings_, effectiveBackdrop_, dwmActive_));
 }
 
 void QtMainWindow::ApplyStrokeStyle() {
@@ -2055,8 +2059,13 @@ bool QtMainWindow::HandleNativeChromeMessage(void* message, qintptr* result) {
         // handler draw a frame on activation: the whole window is client area.
         // It still runs, with lParam -1 (update the state, paint nothing), so
         // the DWM knows the window is active: without it the acrylic backdrop
-        // stays on its inactive, solid fallback.
+        // stays on its inactive, solid fallback.  The canvas covers that
+        // fallback with the acrylic tint while the window is inactive.
         *result = DefWindowProcW(msg->hwnd, WM_NCACTIVATE, msg->wParam, -1);
+        dwmActive_ = msg->wParam != FALSE;
+        if (canvas_ != nullptr) {
+            ApplyBackdropFill();
+        }
         return true;
     case WM_NCHITTEST: {
         const HWND window = reinterpret_cast<HWND>(winId());

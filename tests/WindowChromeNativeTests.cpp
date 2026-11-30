@@ -243,13 +243,15 @@ void TestAutoHideInput(const NativeWindow& native) {
 }
 
 // The canvas_backdrop setting, applied as the window is built: the canvas
-// leaves the space around the pages transparent for every backdrop but Solid,
-// the DWM gets the matching system backdrop, and the window is never made
-// layered (a layered window would let clicks fall through clear pixels).
+// leaves the space around the pages transparent for the Transparent backdrop
+// and for an active Acrylic one (default tint opacity 0), covers the inactive
+// acrylic fallback with the opaque tint, the DWM gets the matching system
+// backdrop, and the window is never made layered (a layered window would let
+// clicks fall through clear pixels).  The test window is never activated.
 void TestBackdrop(const NativeWindow& native, cnote::settings::CanvasBackdrop requested) {
     using cnote::settings::CanvasBackdrop;
     const CanvasBackdrop effective = cnote::ui::WindowBackdropSupported(requested) ? requested : CanvasBackdrop::Solid;
-    const bool clear = effective != CanvasBackdrop::Solid;
+    const bool clear = effective == CanvasBackdrop::Transparent;
     cnote::ui::CanvasWidget* canvas = native.window.Canvas();
     Check((canvas->BackdropFill() >> 24U) == (clear ? 0U : 0xFFU), "the canvas backdrop follows the setting");
     // A canvas point clear of every page (and of the chrome overlays), zoomed
@@ -295,6 +297,13 @@ void TestBackdrop(const NativeWindow& native, cnote::settings::CanvasBackdrop re
         Check(read ? type == expected : expected == 0, "the DWM system backdrop matches the setting");
     }
     if (effective == CanvasBackdrop::Acrylic) {
+        // The DWM shows the material only while WM_NCACTIVATE says active;
+        // the canvas clears for it and covers the fallback again after.
+        SendMessageW(native.hwnd, WM_NCACTIVATE, TRUE, 0);
+        Check((canvas->BackdropFill() >> 24U) == 0U, "an active acrylic window shows the material untinted");
+        SendMessageW(native.hwnd, WM_NCACTIVATE, FALSE, 0);
+        Check(canvas->BackdropFill() == cnote::settings::kDefaultCanvasColor,
+            "an inactive acrylic window covers the fallback with the opaque tint");
         // The frame extended under the whole window would show the DWM's own
         // minimize/maximize/close through the clear canvas (the toolbar band
         // covers them only while it is shown).
