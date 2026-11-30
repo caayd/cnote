@@ -623,6 +623,37 @@ void SmoothScrollMovesEditorOutsidePaint(cnote::qt::QtDocumentController& contro
     QCoreApplication::processEvents();
 }
 
+// An opaque sibling over part of the canvas (the open pages sidebar) clips
+// every canvas paint to the uncovered region, so a queued full repaint never
+// arrives as a full-rect paint.  The chase must still present every frame and
+// land on the notch distance instead of stalling after its first frame.
+void SmoothScrollRunsUnderOpaqueSibling(cnote::qt::QtDocumentController& controller) {
+    std::printf("-- the chase keeps presenting frames under an opaque sibling\n");
+    QWidget host;
+    host.resize(1200, 900);
+    ui::CanvasWidget canvas(controller, &host);
+    canvas.setGeometry(0, 0, 1200, 900);
+    QWidget panel(&host);
+    panel.setAttribute(Qt::WA_OpaquePaintEvent, true);
+    panel.setGeometry(0, 0, 200, 900);
+    panel.raise();
+    host.show();
+    QCoreApplication::processEvents();
+    canvas.ResetView();
+    Pump(60);
+
+    const QPointF before = ViewportPan(canvas);
+    for (int notch = 0; notch < 3; ++notch) {
+        static_cast<void>(InjectWheel(canvas, QPoint(), QPoint(0, 120), Qt::NoModifier, 0));
+        Pump(20);
+    }
+    Pump(400);
+    CheckNear((ViewportPan(canvas) - before).y(), 162.0, 0.5,
+        "three notches under an opaque sibling scroll the full 162 px");
+    host.hide();
+    QCoreApplication::processEvents();
+}
+
 void NoGestureIsAppliedTwice(ui::CanvasWidget& canvas) {
     std::printf("-- one gesture, one pan: the native adapter and Qt's duplicates\n");
     // The Windows adapter is the side that consumes the pointer frames, and the
@@ -1020,6 +1051,7 @@ int main(int argc, char** argv) {
     SelectionHandlesShowSystemCursors(canvas, controller);
     ViewportNoOpsAreSilent(canvas);
     SmoothScrollMovesEditorOutsidePaint(controller);
+    SmoothScrollRunsUnderOpaqueSibling(controller);
 
     std::printf(
         "\nDESKTOP CHECKS (cannot be automated: no touchpad, and a widget grab cannot\n"
