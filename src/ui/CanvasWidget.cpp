@@ -3351,12 +3351,14 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
     // Overlay placement follows geometry/source changes, not paint: a repaint
     // must not re-parse the live preview or reapply mask/geometry.
     painter.end();
-    if (smoothScrollPaintPending_ && event->region() == QRegion(rect())) {
+    if (smoothScrollPaintPending_ && (visibleRegion() - event->region()).isEmpty()) {
         // The display-cadence frame queued by UpdateSmoothScrollFrame is now
-        // presented.  Only a full-widget paint counts: the queued update is a
-        // full repaint, so a local damage paint must not release the frame
-        // clock early.  Re-arm only after the paint, keeping at most one frame
-        // in flight.
+        // presented.  Only a paint of everything visible counts: the queued
+        // update is a full repaint, so a local damage paint must not release
+        // the frame clock early.  Qt clips that full repaint by opaque
+        // siblings and children (the open pages sidebar is one), so it
+        // arrives as the visible region, not as rect().  Re-arm only
+        // after the paint, keeping at most one frame in flight.
         smoothScrollPaintPending_ = false;
         smoothScrollFramePending_ = false;
         if (smoothScroll_.has_value()) {
