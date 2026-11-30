@@ -303,13 +303,15 @@ QtDocumentController::QtDocumentController(AppManager& manager, QObject* parent)
       manager_(manager),
       pdfBackend_(std::make_unique<PdfiumBackend>()) {
     pdfTextWorker_.setMaxThreadCount(1);
+    exportWorker_.setMaxThreadCount(1);
 }
 
 QtDocumentController::~QtDocumentController() {
-    // A running extraction uses the backend: finish it first.  Its queued
-    // result dies with this object.
+    // A running extraction or export uses the backend: finish it first.  A
+    // queued export still writes its file; results die with this object.
     pdfTextWorker_.clear();
     pdfTextWorker_.waitForDone();
+    exportWorker_.waitForDone();
     manager_.UnregisterView(this);
     // Drop the provider (it references this session's document) before
     // releasing the session, then sweep: if this view was the last owner, the
@@ -497,45 +499,100 @@ bool QtDocumentController::SaveTo(const std::filesystem::path& path, std::string
     return true;
 }
 
-bool QtDocumentController::ExportPdf(const std::filesystem::path& path, bool embedProject, std::string* error) {
+std::optional<QtDocumentController::PdfExportRequest> QtDocumentController::PrepareExport(
+    const std::filesystem::path& path, bool embedProject) const {
     if (session_ == nullptr || path.empty()) {
-        return false;
+        return std::nullopt;
     }
+    const Document& document = session_->document;
+    for (std::size_t pageIndex = 0; pageIndex < document.PageCount(); ++pageIndex) {
+        if (!document.PageAt(pageIndex).texts.empty()) {
+            // Text overlays lay out on the exporting thread; the bundled fonts
+            // register on this one first.
+            text::WarmTextFonts();
+            break;
+        }
+    }
+    // The exporter never reads the live document: pages copy their objects and
+    // share rasters and PDF bytes, as the save snapshot does.
+    return PdfExportRequest {
+        std::make_shared<const Document>(document),
+        path,
+        embedProject,
+        input_.strokeSmoothing,
+        input_.dashLength,
+        input_.dashGap,
+    };
+}
 
+bool QtDocumentController::RunExport(
+    const PdfiumBackend& backend, const PdfExportRequest& request, std::string* error) {
     const std::vector<std::uint8_t> serialized =
-        embedProject ? ProjectFile::Serialize(session_->document) : std::vector<std::uint8_t> {};
+        request.embedProject ? ProjectFile::Serialize(*request.document) : std::vector<std::uint8_t> {};
 
     // Write to a temporary destination and only replace the requested file
     // after a successful export (plan step 6.6).
-    std::filesystem::path temporary = path;
+    std::filesystem::path temporary = request.path;
     temporary += ".tmp";
     std::error_code removeError;
     std::filesystem::remove(temporary, removeError);
 
-    if (!pdfBackend_->ExportPdf(
-            session_->document,
+    if (!backend.ExportPdf(
+            *request.document,
             temporary,
             kPdfExportRenderScale,
-            input_.strokeSmoothing,
-            input_.dashLength,
-            input_.dashGap,
+            request.strokeSmoothing,
+            request.dashLength,
+            request.dashGap,
             std::span<const std::uint8_t>(serialized))) {
         std::filesystem::remove(temporary, removeError);
         if (error != nullptr) {
-            *error = "cannot export PDF " + path.string();
+            *error = "cannot export PDF " + request.path.string();
         }
         return false;
     }
 
     std::error_code renameError;
-    std::filesystem::rename(temporary, path, renameError);
+    std::filesystem::rename(temporary, request.path, renameError);
     if (renameError) {
         std::filesystem::remove(temporary, removeError);
         if (error != nullptr) {
-            *error = "cannot replace " + path.string();
+            *error = "cannot replace " + request.path.string();
         }
         return false;
     }
+    return true;
+}
+
+bool QtDocumentController::ExportPdf(const std::filesystem::path& path, bool embedProject, std::string* error) {
+    const std::optional<PdfExportRequest> request = PrepareExport(path, embedProject);
+    return request.has_value() && RunExport(*pdfBackend_, *request, error);
+}
+
+bool QtDocumentController::ExportPdfInBackground(
+    const std::filesystem::path& path, bool embedProject, ExportCompletion onDone) {
+    std::optional<PdfExportRequest> request = PrepareExport(path, embedProject);
+    if (!request.has_value()) {
+        return false;
+    }
+    ++exportsInFlight_;
+    // The backend outlives the task (the destructor waits for the pool); the
+    // result is reported on this thread.
+    const PdfiumBackend* backend = pdfBackend_.get();
+    exportWorker_.start([this, backend, request = std::move(*request), onDone = std::move(onDone)]() mutable {
+        auto error = std::make_shared<std::string>();
+        const bool exported = RunExport(*backend, request, error.get());
+        QMetaObject::invokeMethod(this,
+            [this, exported, error, onDone = std::move(onDone)]() {
+                --exportsInFlight_;
+                if (onDone) {
+                    onDone(exported, *error);
+                }
+                emit ExportStateChanged();
+            },
+            Qt::QueuedConnection);
+    });
+    emit ExportStateChanged();
     return true;
 }
 

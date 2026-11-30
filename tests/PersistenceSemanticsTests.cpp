@@ -74,6 +74,7 @@
 #include "Unicode.h"
 #include "document/HistoryReducer.h"
 #include "qt/QtDocumentController.h"
+#include "qt/QtDocumentIo.h"
 #include "latex/LatexEngine.h"
 #include "qt/QtMainWindow.h"
 #include "ui/CanvasWidget.h"
@@ -998,6 +999,65 @@ void PdfExportFailureKeepsDestination() {
     Check(DirectoryEntries(locked).empty(), "the read-only export directory gained no file");
     MakeWritable(locked);
 #endif
+}
+
+// The window's export runs on a worker from a snapshot taken when it starts:
+// the document stays editable meanwhile, edits made after the start are not
+// in the file, and success and failure report once on the GUI thread.
+void BackgroundExportWritesTheSnapshot() {
+    const std::filesystem::path dir = MakeTempDir("export-background");
+    cnote::AppManager manager;
+    cnote::qt::QtDocumentController controller(manager);
+    controller.AttachSession(std::make_shared<cnote::ProjectSession>());
+    const std::shared_ptr<cnote::ProjectSession> session = controller.Session();
+    session->document = MakeProject(u"background-export");
+    const std::size_t pagesAtStart = session->document.PageCount();
+    const auto settle = [&controller]() {
+        QElapsedTimer timer;
+        timer.start();
+        while (controller.ExportInProgress() && timer.elapsed() < 20000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        return !controller.ExportInProgress();
+    };
+
+    const std::filesystem::path target = dir / "snapshot.pdf";
+    int reports = 0;
+    bool exported = false;
+    Check(controller.ExportPdfInBackground(target, true,
+              [&](bool ok, const std::string&) {
+                  ++reports;
+                  exported = ok;
+              }),
+        "a background export starts");
+    Check(controller.ExportInProgress(), "the export is in flight at once");
+    // Edited while the worker exports: not part of the file.
+    session->document.InsertPage(session->document.PageCount(), cnote::Page {});
+    Check(settle(), "the background export lands");
+    Check(reports == 1 && exported, "the export reports success once");
+    Check(StartsWithPdfMagic(target), "the background export is a PDF");
+    cnote::PdfiumBackend reader;
+    std::string readError;
+    const std::optional<cnote::Document> reopened = cnote::qt::LoadDocument(target, reader, &readError);
+    Check(reopened.has_value() && reopened->PageCount() == pagesAtStart,
+        "the exported project is the document as it was when the export started");
+
+    // A destination that cannot be replaced reports the failure once.
+    const std::filesystem::path directoryTarget = dir / "directory.pdf";
+    std::error_code createError;
+    std::filesystem::create_directories(directoryTarget, createError);
+    reports = 0;
+    std::string failure;
+    Check(controller.ExportPdfInBackground(directoryTarget, false,
+              [&](bool ok, const std::string& error) {
+                  ++reports;
+                  exported = ok;
+                  failure = error;
+              }),
+        "a failing background export starts");
+    Check(settle(), "the failing export lands");
+    Check(reports == 1 && !exported && !failure.empty(), "the failed export reports its error once");
+    Check(std::filesystem::is_directory(directoryTarget), "the directory destination is untouched");
 }
 
 // --- recent documents ---------------------------------------------------------
@@ -2719,6 +2779,7 @@ int main(int argc, char** argv) {
 
     PdfExportReplacesOnlyOnSuccess();
     PdfExportFailureKeepsDestination();
+    BackgroundExportWritesTheSnapshot();
 
     RecentDocumentsRoundTripAndRules();
     RecentReopenSkipsWriteAndMenuRebuild();

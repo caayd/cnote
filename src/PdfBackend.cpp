@@ -9,6 +9,7 @@
 #include <limits>
 #include <list>
 #include <mutex>
+#include <thread>
 #include <memory>
 #include <numbers>
 #include <string>
@@ -947,7 +948,10 @@ bool PdfiumBackend::ExportPdf(
     float dashLength,
     float dashGap,
     std::span<const std::uint8_t> embeddedProject) const {
-    const std::lock_guard lock(PdfiumMutex());
+    // Held per page, not for the whole export: an export on a worker thread
+    // lets the GUI's PDFium calls (text, inline renders) in between pages.
+    // Its own handles are local, so nothing else can touch them meanwhile.
+    std::unique_lock lock(PdfiumMutex());
     if (!initialized_ || filePath.empty() || document.PageCount() == 0U || renderScale <= 0.0f) {
         return false;
     }
@@ -961,6 +965,12 @@ bool PdfiumBackend::ExportPdf(
 
     bool ok = true;
     for (std::size_t pageIndex = 0; ok && pageIndex < document.PageCount(); ++pageIndex) {
+        if (pageIndex > 0U) {
+            // The previous page's scope is closed; nothing is mid-call here.
+            lock.unlock();
+            std::this_thread::yield();
+            lock.lock();
+        }
         const Page& sourcePage = document.PageAt(pageIndex);
         // Releases this page's bitmaps and handle at the end of the iteration,
         // after FPDFPage_GenerateContent.
