@@ -13,8 +13,11 @@
 #include "text/TextEditingQt.h"
 
 class QContextMenuEvent;
+class QFocusEvent;
 class QKeyEvent;
 class QMimeData;
+class QPaintEvent;
+class QTimer;
 
 namespace cnote::ui {
 
@@ -72,6 +75,11 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     [[nodiscard]] QMimeData* createMimeDataFromSelection() const override;
+    // The caret is drawn here, not by QTextEdit: Qt's inverting caret draws
+    // nothing on the dark-page recolour layer.
+    void paintEvent(QPaintEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
 
 private:
     // One undo step as a text delta plus the span/caret states on both sides.
@@ -124,6 +132,9 @@ private:
     void RecordStep(std::uint32_t start, std::u16string removed, std::u16string inserted,
         std::uint32_t oldAnchor, std::uint32_t oldCursor, ChangeKind kind);
     void SyncCaretFromDocument();
+    // Shows the caret now and restarts its blink (after a move or an edit).
+    void RestartCaretBlink();
+    [[nodiscard]] QRect CaretRect() const;
     [[nodiscard]] PageText CurrentText() const;
 
     PageText base_ {};
@@ -156,6 +167,10 @@ private:
     std::uint64_t fullDocumentReads_ = 0;
     std::uint64_t fullFormattingCaptures_ = 0;
     std::uint64_t fullFormulaScans_ = 0;
+    QTimer* caretBlink_ = nullptr;
+    bool caretOn_ = true;
+    // Viewport rect of the caret last painted, damaged when it moves or blinks.
+    QRect paintedCaret_ {};
 };
 
 }  // namespace cnote::ui
