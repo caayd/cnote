@@ -1934,11 +1934,9 @@ void QtMainWindow::AddTextObject() {
     const Vec2 point = hit.has_value()
         ? canvas_->ScreenToPage(*hit, canvas_->rect().center(), false)
         : Vec2 { 60.0f, 80.0f };
-    // Static text size like the text tool's CreateTextAt: the pending preset
-    // (page units) is stored verbatim, no zoom scaling.
-    controller_.AddTextObject(pageIndex, point,
-        std::max(1.0f, controller_.InputSettings().textFontSize), 0.0f);
-    canvas_->SyncEditOverlay();
+    // The text tool's own creation path: static pending size, and the page's
+    // rasters patched rather than dropped.
+    canvas_->CreateTextAt(pageIndex, point, 0.0f);
     UpdateChrome();
 }
 
@@ -1953,8 +1951,7 @@ void QtMainWindow::AddLatexObject() {
     const Vec2 point = hit.has_value()
         ? canvas_->ScreenToPage(*hit, canvas_->rect().center(), false)
         : Vec2 { 60.0f, 120.0f };
-    controller_.AddLatexObject(pageIndex, point, 28.0f);
-    canvas_->SyncEditOverlay();
+    canvas_->CreateLatexAt(pageIndex, point);
     UpdateChrome();
 }
 
@@ -2685,9 +2682,12 @@ void QtMainWindow::UpdateChrome() {
             action->setEnabled(!editorOwnsKeyboard);
             continue;
         }
-        if (action == quickSizeAction_ && !opening) {
-            continue;  // Ctrl+W is context-sensitive: it opens the text-format
-                       // popup while editing, so it must stay enabled.
+        if (action == quickSizeAction_) {
+            // Ctrl+W is context-sensitive: it opens the text-format popup
+            // while editing, so only a background open disables it.  Skipping
+            // it instead left it disabled for good once an open had landed.
+            action->setEnabled(!opening);
+            continue;
         }
         // One export at a time: the next starts once this one has landed.
         action->setEnabled(!editorOwnsKeyboard && !opening

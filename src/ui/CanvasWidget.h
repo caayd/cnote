@@ -605,6 +605,20 @@ private:
     // current epoch: an edit confined to `region` keeps the rest of the cached
     // pixels.  Rasters that cannot take the patch are left for MarkPageStale.
     void PatchPageRasters(std::size_t pageIndex, std::uint64_t epochBefore, const QRectF& region);
+    // The object an edit begins or ends on, by id (its index can shift).
+    struct EditTarget {
+        bool latex = false;
+        std::uint64_t id = 0;
+    };
+    [[nodiscard]] std::optional<EditTarget> CurrentEditTarget() const;
+    // Page-space bounds of `target` as the page stores it now; empty when the
+    // page no longer holds it.
+    [[nodiscard]] QRectF EditTargetRegion(std::size_t pageIndex, const EditTarget& target) const;
+    // Runs `transition` (beginning, creating, committing or cancelling an
+    // edit on `pageIndex`) and patches the edited object's bounds into the
+    // affected pages' rasters, so the page stays on screen across the change.
+    template <typename Transition>
+    void RunEditTransition(std::size_t pageIndex, Transition&& transition);
     // True when the page's full raster fits the per-surface budget.
     [[nodiscard]] bool PageSurfaceFits(const CanvasPageView& view, const Page& page) const;
     // Prepares the gesture overlay for `pageIndex` (sorted selection index

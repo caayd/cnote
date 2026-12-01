@@ -1200,6 +1200,14 @@ void BackgroundOpenAttachesWhenLoaded() {
     cnote::qt::QtMainWindow window(manager);
     int finished = 0;
     bool finishedOpened = false;
+    // The window's shortcut actions (Ctrl+W among them) are off while the
+    // load runs and must all come back once it lands.
+    std::vector<QAction*> enabledBefore;
+    for (QAction* action : window.actions()) {
+        if (action->isEnabled()) {
+            enabledBefore.push_back(action);
+        }
+    }
     window.OpenPathInBackground(first, [&](bool opened) {
         ++finished;
         finishedOpened = opened;
@@ -1214,6 +1222,8 @@ void BackgroundOpenAttachesWhenLoaded() {
     Check(finished == 1 && finishedOpened, "the completion reports the attached document");
     Check(window.Controller().DocumentRef().FilePath() == first, "the loaded project is attached");
     Check(window.Canvas()->LoadingLabel().isEmpty() && window.Canvas()->isEnabled(), "the opening state ends");
+    Check(std::all_of(enabledBefore.begin(), enabledBefore.end(), [](const QAction* action) { return action->isEnabled(); }),
+        "every window shortcut enabled before the open is enabled again once it lands");
     const cnote::settings::Settings persisted = cnote::settings::SettingsStoreQt().Load();
     Check(!persisted.recentDocumentPaths.empty() && persisted.recentDocumentPaths.front() == first.lexically_normal(),
         "a background open records the recent file");

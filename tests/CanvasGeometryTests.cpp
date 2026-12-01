@@ -1749,6 +1749,69 @@ int main(int argc, char** argv) {
         Check(settledFrame.size() == referenceFrame.size() && differing == 0,
             "once the tiles land, the stroke is drawn exactly once");
     }
+    // Text edits keep the page on screen: creating, committing, re-opening
+    // and cancelling a text patch the object's bounds into the page's raster.
+    // Creating and committing bump the page epoch, which used to drop the
+    // raster, so the next paint waited on the worker with the page blank.
+    {
+        cnote::AppManager textManager;
+        cnote::qt::QtDocumentController textController(textManager);
+        textController.NewBlankDocument();
+        ui::CanvasWidget canvas(textController);
+        QObject::connect(&textController, &cnote::qt::QtDocumentController::SessionChanged, &canvas,
+            [&canvas]() { canvas.NotifyDocumentChanged(); });
+        canvas.SetBackgroundRendering(true);
+        canvas.resize(1200, 900);
+        canvas.show();
+        canvas.CenterOnPage(0);
+        Pump(300);
+        canvas.repaint();
+        canvas.FinishPendingRenders();
+        Pump(100);
+        canvas.repaint();
+        Check(canvas.PendingRenderCount() == 0U, "text-edit probe: the page's raster is cached");
+        const QPointF middle = QRectF(canvas.rect()).center();
+        canvas.CreateTextAt(0, canvas.ScreenToPage(canvas.CalculatePageView(0), middle, false), 0.0f);
+        static_cast<void>(canvas.grab());
+        Check(canvas.TextEditor() != nullptr && canvas.EditOverlayActive(), "text-edit probe: the editor opens");
+        Check(canvas.PendingRenderCount() == 0U, "creating a text keeps the page's raster");
+        if (canvas.TextEditor() != nullptr) {
+            canvas.TextEditor()->insertPlainText(QStringLiteral("hello"));
+        }
+        canvas.CommitActiveEdit();
+        const QImage committedFrame = canvas.grab().toImage();
+        Check(textController.DocumentRef().PageAt(0).texts.size() == 1U, "text-edit probe: the text commits");
+        Check(canvas.PendingRenderCount() == 0U, "committing a text keeps the page's raster");
+        canvas.BeginTextEdit(0, 0);
+        static_cast<void>(canvas.grab());
+        Check(canvas.PendingRenderCount() == 0U, "re-opening a text keeps the page's raster");
+        canvas.CancelActiveEdit();
+        const QImage cancelledFrame = canvas.grab().toImage();
+        Check(canvas.PendingRenderCount() == 0U, "cancelling a text edit keeps the page's raster");
+
+        ui::CanvasWidget reference(textController);
+        reference.resize(1200, 900);
+        reference.show();
+        reference.CenterOnPage(0);
+        Pump(300);
+        reference.repaint();
+        const QImage referenceFrame = reference.grab().toImage();
+        const auto differing = [&referenceFrame](const QImage& frame) {
+            if (frame.size() != referenceFrame.size()) {
+                return -1;
+            }
+            int count = 0;
+            for (int y = 0; y < frame.height(); ++y) {
+                for (int x = 0; x < frame.width(); ++x) {
+                    count += frame.pixel(x, y) != referenceFrame.pixel(x, y) ? 1 : 0;
+                }
+            }
+            return count;
+        };
+        std::printf("TEXT-EDIT-PATCH committed=%d cancelled=%d\n", differing(committedFrame), differing(cancelledFrame));
+        Check(differing(committedFrame) == 0, "the committed text's patch matches a cold render");
+        Check(differing(cancelledFrame) == 0, "the cancelled edit's patch matches a cold render");
+    }
     // (o) A page with formulas (display and inline) renders on the worker too:
     // its first paint renders nothing inline, the result is pixel-identical to
     // an inline render, and the GUI thread can keep parsing formulas while the
