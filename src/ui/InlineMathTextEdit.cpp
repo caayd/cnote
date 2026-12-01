@@ -6,13 +6,18 @@
 #include <string_view>
 
 #include <QAction>
+#include <QApplication>
 #include <QContextMenuEvent>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
+#include <QPainter>
+#include <QPaintEvent>
 #include <QPalette>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTimer>
 
 #include "latex/LatexEngine.h"
 #include "text/InlineMathQt.h"
@@ -119,6 +124,58 @@ InlineMathTextEdit::InlineMathTextEdit(QWidget* parent)
     connect(this, &QTextEdit::cursorPositionChanged, this, &InlineMathTextEdit::OnCursorMoved);
     documentLength_ = document()->characterCount();
     lastChange_.start();
+    // Qt's caret inverts what is under it: over the transparent pixmap the
+    // dark-page recolour effect paints this editor into, it shows nothing,
+    // and over mid-grey paper it is grey.  paintEvent draws a dark bar in a
+    // light outline instead, one of which stands out from any background,
+    // and this widget blinks it.
+    setCursorWidth(0);
+    caretBlink_ = new QTimer(this);
+    connect(caretBlink_, &QTimer::timeout, this, [this]() {
+        caretOn_ = !caretOn_;
+        viewport()->update(paintedCaret_ | CaretRect());
+    });
+    connect(this, &QTextEdit::cursorPositionChanged, this, &InlineMathTextEdit::RestartCaretBlink);
+    connect(document(), &QTextDocument::contentsChanged, this, &InlineMathTextEdit::RestartCaretBlink);
+}
+
+QRect InlineMathTextEdit::CaretRect() const {
+    // A 2 px dark bar starting at the caret position, in a 1 px light outline.
+    const QRect caret = cursorRect();
+    return QRect(caret.left() - 1, caret.top() - 1, 4, caret.height() + 2);
+}
+
+void InlineMathTextEdit::RestartCaretBlink() {
+    caretOn_ = true;
+    const int flashTime = QApplication::cursorFlashTime();
+    if (hasFocus() && flashTime > 0) {
+        caretBlink_->start(flashTime / 2);
+    } else {
+        caretBlink_->stop();
+    }
+    viewport()->update(paintedCaret_ | CaretRect());
+}
+
+void InlineMathTextEdit::paintEvent(QPaintEvent* event) {
+    QTextEdit::paintEvent(event);
+    paintedCaret_ = QRect();
+    if (!caretOn_ || !hasFocus() || isReadOnly()) {
+        return;
+    }
+    paintedCaret_ = CaretRect();
+    QPainter painter(viewport());
+    painter.fillRect(paintedCaret_, QColor(255, 255, 255));
+    painter.fillRect(paintedCaret_.adjusted(1, 1, -1, -1), QColor(17, 24, 39));
+}
+
+void InlineMathTextEdit::focusInEvent(QFocusEvent* event) {
+    QTextEdit::focusInEvent(event);
+    RestartCaretBlink();
+}
+
+void InlineMathTextEdit::focusOutEvent(QFocusEvent* event) {
+    QTextEdit::focusOutEvent(event);
+    RestartCaretBlink();
 }
 
 void InlineMathTextEdit::LoadPageText(const PageText& text, float displayScale) {

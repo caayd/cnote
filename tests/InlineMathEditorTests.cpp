@@ -8,14 +8,17 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
 #include <QApplication>
 #include <QClipboard>
+#include <QColor>
+#include <QImage>
+#include <QPainter>
 #include <QTextCharFormat>
 #include <QTextCursor>
-#include <QImage>
 #include <QTextDocument>
 #include <QTextOption>
 #include <QtTest/QTest>
@@ -371,6 +374,49 @@ int main(int argc, char** argv) {
             Check(std::abs(editorWidth - pageWidth) < 2.0,
                 "tabbed text spans the same page width in the editor at zoom " + std::to_string(zoom) + " (editor "
                     + std::to_string(editorWidth) + ", page layout " + std::to_string(pageWidth) + ")");
+        }
+    }
+
+    // The caret stays visible whatever is behind it.  On dark pages the
+    // transparent editor paints into the recolour effect's empty pixmap, and
+    // Qt's caret, which inverts what is under it, drew nothing there.
+    {
+        cnote::ui::InlineMathTextEdit view;
+        view.setFrameShape(QFrame::NoFrame);
+        view.setStyleSheet(QStringLiteral("QTextEdit { background: transparent; border: none; }"));
+        view.resize(300, 80);
+        view.show();
+        view.activateWindow();
+        view.setFocus();
+        static_cast<void>(QTest::qWaitForWindowActive(&view));
+        // Empty, so no glyph next to the caret counts as caret pixels.
+        view.LoadPageText(MakeText(u""), 1.0f);
+        QApplication::processEvents();
+        Check(view.hasFocus(), "caret probe: the editor has the keyboard");
+        const qreal dpr = view.devicePixelRatioF();
+        QImage layer((QSizeF(view.size()) * dpr).toSize(), QImage::Format_ARGB32_Premultiplied);
+        layer.setDevicePixelRatio(dpr);
+        layer.fill(Qt::transparent);
+        view.render(&layer);
+        const QRect caret = QRect(view.viewport()->mapTo(&view, view.cursorRect().topLeft()), view.cursorRect().size())
+            .adjusted(-2, 0, 4, 0);
+        const QRect device = QRectF(QPointF(caret.topLeft()) * dpr, QSizeF(caret.size()) * dpr)
+            .toAlignedRect().intersected(layer.rect());
+        for (const QRgb background : { qRgb(0, 0, 0), qRgb(255, 255, 255), qRgb(128, 128, 128), qRgb(14, 14, 14) }) {
+            QImage page(layer.size(), QImage::Format_ARGB32_Premultiplied);
+            page.setDevicePixelRatio(dpr);
+            page.fill(background);
+            QPainter painter(&page);
+            painter.drawImage(QPoint(0, 0), layer);
+            painter.end();
+            int contrasting = 0;
+            for (int y = device.top(); y <= device.bottom(); ++y) {
+                for (int x = device.left(); x <= device.right(); ++x) {
+                    contrasting += std::abs(qGray(page.pixel(x, y)) - qGray(background)) > 96 ? 1 : 0;
+                }
+            }
+            Check(contrasting >= device.height(), "the caret stands out on page colour " + QColor(background).name().toStdString()
+                    + " (" + std::to_string(contrasting) + " contrasting pixels)");
         }
     }
 
