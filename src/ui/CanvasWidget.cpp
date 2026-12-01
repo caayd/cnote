@@ -1008,6 +1008,98 @@ void CanvasWidget::PatchPageRasters(std::size_t pageIndex, std::uint64_t epochBe
     }
 }
 
+std::optional<CanvasWidget::EditTarget> CanvasWidget::CurrentEditTarget() const {
+    if (const PageText* text = controller_.EditingTextObject(); text != nullptr) {
+        return EditTarget { false, text->id };
+    }
+    if (const PageLatex* latex = controller_.EditingLatexObject(); latex != nullptr) {
+        return EditTarget { true, latex->id };
+    }
+    return std::nullopt;
+}
+
+QRectF CanvasWidget::EditTargetRegion(std::size_t pageIndex, const EditTarget& target) const {
+    const Document& document = controller_.DocumentRef();
+    if (pageIndex >= document.PageCount()) {
+        return {};
+    }
+    const Page& page = document.PageAt(pageIndex);
+    const auto find = [&target](const auto& objects) -> std::optional<std::size_t> {
+        for (std::size_t index = 0; index < objects.size(); ++index) {
+            if (objects[index].id == target.id) {
+                return index;
+            }
+        }
+        return std::nullopt;
+    };
+    const std::optional<std::size_t> index = target.latex ? find(page.latexes) : find(page.texts);
+    if (!index.has_value()) {
+        return {};
+    }
+    const std::optional<QRectF> bounds = PendingEraseObjectBounds(
+        pageIndex, ObjectRef { pageIndex, target.latex ? ObjectKind::Latex : ObjectKind::Text, *index });
+    // Same slack as the erase patch: glyph overhang can pass the measured box.
+    return bounds.has_value() ? bounds->adjusted(-4.0, -4.0, 4.0, 4.0) : QRectF();
+}
+
+template <typename Transition>
+void CanvasWidget::RunEditTransition(std::size_t pageIndex, Transition&& transition) {
+    // Beginning an edit takes the object out of the page's rasters (its editor
+    // draws it), and ending one puts it back; creating and ending also bump
+    // the page epoch.  Left to the paint path, the epoch bump dropped every
+    // raster of the page and showed it blank until the worker re-rendered it,
+    // and the exclusion change re-rendered the whole page inline.  Only the
+    // object's bounds change, so patch those, as CommitErase does.  The
+    // transition may also settle an edit open on another page first.
+    const Document& document = controller_.DocumentRef();
+    const std::optional<EditTarget> before = CurrentEditTarget();
+    const std::size_t beforePage = controller_.EditingPageIndex();
+    const std::array<std::size_t, 2> pages { pageIndex, beforePage };
+    const std::size_t pageCount = before.has_value() && beforePage != pageIndex ? 2U : 1U;
+    std::array<std::uint64_t, 2> epochsBefore {};
+    for (std::size_t slot = 0; slot < pageCount; ++slot) {
+        epochsBefore[slot] = pages[slot] < document.PageCount() ? document.PageEpoch(pages[slot]) : 0U;
+    }
+    // NotifyDocumentChanged (a commit's SessionChanged) leaves these pages'
+    // rasters and damage to this function.
+    std::vector<std::size_t> outerCommitting = std::exchange(committingPages_,
+        std::vector<std::size_t>(pages.begin(), pages.begin() + static_cast<std::ptrdiff_t>(pageCount)));
+    std::forward<Transition>(transition)();
+    committingPages_ = std::move(outerCommitting);
+
+    const std::optional<EditTarget> after = CurrentEditTarget();
+    const std::size_t afterPage = controller_.EditingPageIndex();
+    const Document& current = controller_.DocumentRef();
+    for (std::size_t slot = 0; slot < pageCount; ++slot) {
+        const std::size_t page = pages[slot];
+        if (page >= current.PageCount()) {
+            continue;
+        }
+        QRectF region;
+        if (before.has_value() && beforePage == page) {
+            region |= EditTargetRegion(page, *before);
+        }
+        if (after.has_value() && afterPage == page) {
+            region |= EditTargetRegion(page, *after);
+        }
+        const std::uint64_t epochAfter = current.PageEpoch(page);
+        PatchPageRasters(page, epochsBefore[slot], region);
+        if (epochAfter != epochsBefore[slot]) {
+            // Rasters that could not take the patch stay as underlay.
+            MarkPageStale(page, epochsBefore[slot], epochAfter);
+        }
+        if (page < knownPageEpochs_.size()) {
+            knownPageEpochs_[page] = epochAfter;
+        }
+        const CanvasPageView view = CalculatePageView(page);
+        if (view.valid && FindSurfaceEntry(page, view.scale, cachedDevicePixelRatio_) == nullptr) {
+            update(view.rect.toAlignedRect().intersected(rect()));
+        } else if (!region.isEmpty()) {
+            update(PageRegionDirtyRect(page, region));
+        }
+    }
+}
+
 // --- background rendering --------------------------------------------------
 
 void CanvasWidget::SetBackgroundRendering(bool enabled) {
@@ -3474,7 +3566,9 @@ bool CanvasWidget::BeginEditAt(const QPointF& logical) {
         const latex::FormulaMetrics metrics = latex::Measure(latex::Parse(object));
         if (pagePoint.x >= object.x && pagePoint.x <= object.x + metrics.width
             && pagePoint.y >= object.y && pagePoint.y <= object.y + metrics.height) {
-            if (controller_.BeginLatexEdit(hit->pageIndex, index)) {
+            bool begun = false;
+            RunEditTransition(hit->pageIndex, [&]() { begun = controller_.BeginLatexEdit(hit->pageIndex, index); });
+            if (begun) {
                 SyncEditOverlay();
                 return true;
             }
@@ -3485,7 +3579,9 @@ bool CanvasWidget::BeginEditAt(const QPointF& logical) {
         const text::QtTextBounds bounds = text::MeasurePageTextBoundsQt(object, page.width);
         if (pagePoint.x >= bounds.left && pagePoint.x <= bounds.right
             && pagePoint.y >= bounds.top && pagePoint.y <= bounds.bottom) {
-            if (controller_.BeginTextEdit(hit->pageIndex, index)) {
+            bool begun = false;
+            RunEditTransition(hit->pageIndex, [&]() { begun = controller_.BeginTextEdit(hit->pageIndex, index); });
+            if (begun) {
                 SyncEditOverlay();
                 return true;
             }
@@ -3550,11 +3646,13 @@ void CanvasWidget::CommitActiveEdit() {
     // delivered synchronously, and a consumer that gates on whether an editor owns
     // the keyboard must never observe an overlay that is already being closed.
     HideOverlays();
-    if (committingText) {
-        controller_.CommitTextEdit(std::move(edited));
-    } else if (committingLatex) {
-        controller_.CommitLatexEdit(latexSource);
-    }
+    RunEditTransition(controller_.EditingPageIndex(), [&]() {
+        if (committingText) {
+            controller_.CommitTextEdit(std::move(edited));
+        } else if (committingLatex) {
+            controller_.CommitLatexEdit(latexSource);
+        }
+    });
     update();
 }
 
@@ -3602,12 +3700,14 @@ void CanvasWidget::CancelActiveEdit() {
     // Same ordering as CommitActiveEdit: the overlay goes away before the
     // controller notifies its EditStateChanged consumers.
     HideOverlays();
-    if (cancellingText) {
-        controller_.CancelTextEdit();
-    }
-    if (cancellingLatex) {
-        controller_.CancelLatexEdit();
-    }
+    RunEditTransition(controller_.EditingPageIndex(), [&]() {
+        if (cancellingText) {
+            controller_.CancelTextEdit();
+        }
+        if (cancellingLatex) {
+            controller_.CancelLatexEdit();
+        }
+    });
     update();
 }
 
@@ -6654,7 +6754,9 @@ void CanvasWidget::CommitScratchOut(const std::vector<ObjectRef>& targets) {
 }
 
 void CanvasWidget::BeginTextEdit(std::size_t pageIndex, std::size_t textIndex) {
-    if (controller_.BeginTextEdit(pageIndex, textIndex)) {
+    bool begun = false;
+    RunEditTransition(pageIndex, [&]() { begun = controller_.BeginTextEdit(pageIndex, textIndex); });
+    if (begun) {
         SyncEditOverlay();
     }
 }
@@ -6663,7 +6765,9 @@ void CanvasWidget::CreateTextAt(std::size_t pageIndex, Vec2 pagePoint, float wid
     // Static text size: the selected small/medium/large preset is stored in
     // page units, so the new text scales with the page at any zoom.
     const ui::CanvasInputSettings input = controller_.InputSettings();
-    controller_.AddTextObject(pageIndex, pagePoint, std::max(1.0f, input.textFontSize), width);
+    RunEditTransition(pageIndex, [&]() {
+        controller_.AddTextObject(pageIndex, pagePoint, std::max(1.0f, input.textFontSize), width);
+    });
     SyncEditOverlay();
 }
 
@@ -6686,13 +6790,15 @@ void CanvasWidget::UpdateTextCreatePreview(std::optional<TextBoxPreview> preview
 }
 
 void CanvasWidget::BeginLatexEdit(std::size_t pageIndex, std::size_t latexIndex) {
-    if (controller_.BeginLatexEdit(pageIndex, latexIndex)) {
+    bool begun = false;
+    RunEditTransition(pageIndex, [&]() { begun = controller_.BeginLatexEdit(pageIndex, latexIndex); });
+    if (begun) {
         SyncEditOverlay();
     }
 }
 
 void CanvasWidget::CreateLatexAt(std::size_t pageIndex, Vec2 pagePoint) {
-    controller_.AddLatexObject(pageIndex, pagePoint, 28.0f);
+    RunEditTransition(pageIndex, [&]() { controller_.AddLatexObject(pageIndex, pagePoint, 28.0f); });
     SyncEditOverlay();
 }
 
