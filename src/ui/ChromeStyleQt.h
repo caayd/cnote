@@ -12,71 +12,99 @@
 #include <QStringList>
 #include <QWidget>
 
+#include "cnote_ui_export.h"
+#include "settings/SettingsStoreQt.h"
+
 namespace cnote::ui {
 
-// Qt port of the reference application-chrome palette and paint helpers
-// (migration plan step 6.1).  Every value is copied from the *active* legacy
-// paint path recorded next to it; nothing here is a new design.
-//
-//   src/App.cpp App::PaintToolbarContents  (toolbar surface, icon tints)
-//   src/App.cpp App::PaintPaletteMenu      (swatch menu)
-//   src/App.cpp App::PaintPaletteWheel     (radial palette/tool wheel)
-//   src/App.cpp App::PaintQuickSizePopup   (brush size popup)
-//   src/App.cpp App::PaintTextFormatPopup  (text format popup)
-//   src/App.cpp App::PaintPdfSidebarContents (sidebar)
-//   src/ui/UiUtil.h                        (shared panel/button palette)
+// The application-chrome palette and paint helpers.  Every colour the
+// toolbar, sidebar, popups, palette wheel and canvas chrome paint comes from
+// the active theme's ChromePalette (settings `theme`); SetChromeTheme switches
+// it process-wide.
 
-inline constexpr std::uint32_t kChromeToolbarBackground = 0xFF0F1218U;  // App.cpp:6478
-inline constexpr std::uint32_t kChromeWindowBackground = 0xFF12161DU;   // UiUtil.h:12
-inline constexpr std::uint32_t kChromePanelBorder = 0xFF2B3440U;        // App.cpp:6479 (43,52,64)
-inline constexpr std::uint32_t kChromePanelFill = 0xFF121820U;          // UiUtil.h:13
-inline constexpr std::uint32_t kChromePanelStroke = 0xFF2E3A4AU;        // UiUtil.h:14 (46,58,74)
-inline constexpr std::uint32_t kChromeButtonFill = 0xFF1C222BU;         // UiUtil.h:15
-inline constexpr std::uint32_t kChromeButtonFillHover = 0xFF26303DU;    // UiUtil.h:17
-inline constexpr std::uint32_t kChromeButtonFillActive = 0xFF30445EU;   // UiUtil.h:16
-inline constexpr std::uint32_t kChromeAccent = 0xFF5C89BBU;             // UiUtil.h:22
-inline constexpr std::uint32_t kChromeTextPrimary = 0xFFECF0F5U;        // App.cpp:6480
-inline constexpr std::uint32_t kChromeTextMuted = 0xFF9CA5B2U;          // App.cpp:6482
-inline constexpr std::uint32_t kChromeIconDisabled = 0xFF666F7CU;       // App.cpp:6533
-inline constexpr std::uint32_t kChromeIconSelected = 0xFF84BFFFU;       // App.cpp:6533
-inline constexpr std::uint32_t kChromeSelectionBorder = 0xFFF4F7FCU;    // UiUtil.h:21
-// In-client caption buttons paint with the OS-native chrome style: the glyphs
-// are the same codepoints every Windows caption uses (Segoe Fluent Icons on
-// Windows 11, Segoe MDL2 Assets on Windows 10) and the fills/text are the
-// WinUI 3 caption-button colors (the same values QWindows11Style hardcodes).
-// The button width is appui::qt::kCaptionButtonWidth (46, LayoutQt.h).
-inline constexpr std::uint32_t kChromeCaptionFillHover = 0x0FFFFFFFU;         // WinUI fillSubtleSecondary (dark)
-inline constexpr std::uint32_t kChromeCaptionFillPressed = 0x0AFFFFFFU;       // WinUI fillSubtleTertiary (dark)
-inline constexpr std::uint32_t kChromeCaptionFillWin10Hover = 0xFF383838U;    // Win10 dark titlebar-button hover
-inline constexpr std::uint32_t kChromeCaptionFillWin10Pressed = 0xFF2C2C2CU;  // Win10 dark titlebar-button pressed
-inline constexpr std::uint32_t kChromeCaptionCloseHover = 0xFFC42B1CU;        // App.cpp:6573 = the WinUI/DWM red
-inline constexpr std::uint32_t kChromeCaptionClosePressed = 0xE6C42B1CU;      // WinUI pressed close fill (alpha E6)
-inline constexpr std::uint32_t kChromeCaptionText = 0xE4FFFFFFU;              // WinUI textPrimary (dark, 89.56%)
-inline constexpr std::uint32_t kChromeCaptionTextInactive = 0xC8FFFFFFU;      // WinUI textSecondary (dark, 78.6%)
-inline constexpr std::uint32_t kChromeCaptionTextPressed = 0xB3FFFFFFU;       // WinUI close pressed text (alpha B3)
-inline constexpr std::uint32_t kChromeCaptionTextWin10 = 0xFFFFFFFFU;         // Win10 dark caption glyph
-inline constexpr std::uint32_t kChromeCaptionTextWin10Inactive = 0xA8FFFFFFU; // Win10 dark inactive caption glyph
-inline constexpr std::uint32_t kChromeWheelBadge = 0xFFF4F7FCU;         // App.cpp:6548
+// The purple of the canvas selection boxes, and every theme's accent.
+inline constexpr std::uint32_t kChromeSelectionAccent = 0xFF6965DBU;
 
-inline constexpr std::uint32_t kChromeSidebarBackground = 0xFF12161DU;   // App.cpp:7070
-inline constexpr std::uint32_t kChromeSidebarDivider = 0xFF2B3440U;      // App.cpp:7075
-inline constexpr std::uint32_t kChromeSidebarBottomBar = 0xFF0F1218U;    // App.cpp:7090
-inline constexpr std::uint32_t kChromeSidebarSelected = 0xFF1F2937U;     // App.cpp:7175
-inline constexpr std::uint32_t kChromeThumbBorder = 0xFF475260U;         // App.cpp:7213
-inline constexpr std::uint32_t kChromeThumbPlaceholder = 0xFFCDD3DCU;    // App.cpp:7188
-inline constexpr std::uint32_t kChromeSidebarLabelSelected = 0xFFF4F7FCU;  // App.cpp:7218
-inline constexpr std::uint32_t kChromeSidebarLabel = 0xFFBBC3CEU;          // App.cpp:7218
+struct ChromePalette {
+    bool dark = true;
+    std::uint32_t toolbarBackground;
+    std::uint32_t windowBackground;
+    std::uint32_t panelBorder;
+    std::uint32_t panelFill;
+    std::uint32_t panelStroke;
+    std::uint32_t buttonFillHover;
+    std::uint32_t accent;
+    std::uint32_t textPrimary;
+    std::uint32_t textMuted;
+    std::uint32_t iconDisabled;
+    std::uint32_t iconSelected;
+    // Text being edited in place, the selected swatch's ring, the wheel badge.
+    std::uint32_t selectionBorder;
 
-inline constexpr std::uint32_t kChromeSliderTrack = 0xFF293342U;         // App.cpp:7562
-inline constexpr std::uint32_t kChromeSliderThumb = 0xFFF4F7FCU;         // App.cpp:7594
-inline constexpr std::uint32_t kChromeSliderThumbBorder = 0xFF788AA2U;   // App.cpp:7596
-inline constexpr std::uint32_t kChromeSliderThumbActiveBorder = 0xFFFFFFFFU;  // App.cpp:7596
+    std::uint32_t sidebarBackground;
+    std::uint32_t sidebarDivider;
+    std::uint32_t sidebarBottomBar;
+    std::uint32_t sidebarSelected;
+    std::uint32_t thumbBorder;
+    std::uint32_t sidebarLabelSelected;
+    std::uint32_t sidebarLabel;
 
-inline constexpr std::uint32_t kChromeFormatButtonFill = 0xFF1D2530U;    // App.cpp:7647
-inline constexpr std::uint32_t kChromeFormatButtonBorder = 0xFF3A4758U;  // App.cpp:7648
-inline constexpr std::uint32_t kChromeFormatTextMuted = 0xFFB1BCCAU;     // App.cpp:7650
-inline constexpr std::uint32_t kChromeFormatAccentFill = 0xFF2C4F77U;    // App.cpp:7656
-inline constexpr std::uint32_t kChromePalettePicker = 0xFF242E3AU;       // App.cpp:6725
+    std::uint32_t sliderTrack;
+    std::uint32_t sliderTick;
+    std::uint32_t sliderThumb;
+    std::uint32_t sliderThumbBorder;
+    std::uint32_t sliderThumbActiveBorder;
+
+    std::uint32_t formatButtonFill;
+    std::uint32_t formatButtonBorder;
+    std::uint32_t formatTextMuted;
+    std::uint32_t formatAccentFill;
+    std::uint32_t palettePicker;
+
+    // Palette wheel: tool slices, the hairline that separates them, and the
+    // centre disc (zoom-preset mode tints it with the accent).
+    std::uint32_t wheelUnselectedFill;
+    std::uint32_t wheelSliceEdge;
+    std::uint32_t wheelToolIconTint;
+    std::uint32_t wheelSelectedIconTint;
+    std::uint32_t wheelCenterFill;
+    std::uint32_t wheelZoomCenterFill;
+    std::uint32_t wheelZoomCenterBorder;
+
+    // The outline around each page on the canvas.
+    std::uint32_t pageBorder;
+
+    // In-client caption buttons paint with the OS-native chrome style: the
+    // WinUI 3 caption-button colours for the theme's light/dark mode (the
+    // values QWindows11Style hardcodes), or the Windows 10 titlebar ones.
+    std::uint32_t captionFillHover;
+    std::uint32_t captionFillPressed;
+    std::uint32_t captionFillWin10Hover;
+    std::uint32_t captionFillWin10Pressed;
+    std::uint32_t captionText;
+    std::uint32_t captionTextInactive;
+    std::uint32_t captionTextPressed;
+    std::uint32_t captionTextWin10;
+    std::uint32_t captionTextWin10Inactive;
+};
+
+[[nodiscard]] CNOTE_UI_EXPORT const ChromePalette& ChromePaletteFor(settings::Theme theme);
+// The palette every chrome widget paints with now.
+[[nodiscard]] CNOTE_UI_EXPORT const ChromePalette& Chrome();
+// Makes `theme` the active palette and points the application's colour
+// scheme (native menus and dialogs) at its light/dark mode.  Callers repaint
+// their widgets.
+CNOTE_UI_EXPORT void SetChromeTheme(settings::Theme theme);
+
+// The close button keeps the system red and white glyph in every theme
+// (App.cpp:6573 = the WinUI/DWM red; pressed: alpha E6 fill, B3 glyph).
+inline constexpr std::uint32_t kChromeCaptionCloseHover = 0xFFC42B1CU;
+inline constexpr std::uint32_t kChromeCaptionClosePressed = 0xE6C42B1CU;
+inline constexpr std::uint32_t kChromeCaptionCloseText = 0xFFFFFFFFU;
+inline constexpr std::uint32_t kChromeCaptionCloseTextPressed = 0xB3FFFFFFU;
+// Placeholder lines inside a sidebar thumbnail that is still composing; they
+// sit on the page background, not on the chrome.
+inline constexpr std::uint32_t kChromeThumbPlaceholder = 0xFFCDD3DCU;  // App.cpp:7188
 
 // Reference rounded-rect radius (src/ui/UiUtil.cpp:281 CreateRoundedRectPath 6.0f).
 inline constexpr qreal kChromeCornerRadius = 6.0;
@@ -116,8 +144,8 @@ inline void ChromeStrokeRoundedRect(QPainter& painter, const QRectF& rect, const
 }
 
 inline void ChromePanel(QPainter& painter, const QRectF& rect) {
-    ChromeFillRoundedRect(painter, rect, ChromeColor(kChromePanelFill));
-    ChromeStrokeRoundedRect(painter, rect, ChromeColor(kChromePanelStroke), 1.0);
+    ChromeFillRoundedRect(painter, rect, ChromeColor(Chrome().panelFill));
+    ChromeStrokeRoundedRect(painter, rect, ChromeColor(Chrome().panelStroke), 1.0);
 }
 
 // OS-native caption button painting for the in-client chrome on Windows.
@@ -159,30 +187,31 @@ inline QChar CaptionGlyphChar(CaptionGlyph glyph) {
 inline void PaintCaptionButton(
     QPainter& painter, const QRectF& rect, CaptionGlyph glyph,
     bool hovered, bool pressed, bool windowActive) {
+    const ChromePalette& chrome = Chrome();
     const bool win11 = Windows11OrLater();
     const bool isClose = glyph == CaptionGlyph::Close;
 
     if (pressed && hovered) {
         painter.fillRect(rect, ChromeColor(
             isClose ? kChromeCaptionClosePressed
-                    : (win11 ? kChromeCaptionFillPressed : kChromeCaptionFillWin10Pressed)));
+                    : (win11 ? chrome.captionFillPressed : chrome.captionFillWin10Pressed)));
     } else if (hovered) {
         painter.fillRect(rect, ChromeColor(
             isClose ? kChromeCaptionCloseHover
-                    : (win11 ? kChromeCaptionFillHover : kChromeCaptionFillWin10Hover)));
+                    : (win11 ? chrome.captionFillHover : chrome.captionFillWin10Hover)));
     }
 
     std::uint32_t textColor;
     if (isClose && hovered) {
         // White glyph over the red fill (pressed keeps the same family at a
         // dimmer alpha, WinUI shellCaptionCloseTextFillColorSecondary).
-        textColor = pressed ? kChromeCaptionTextPressed : 0xFFFFFFFFU;
+        textColor = pressed ? kChromeCaptionCloseTextPressed : kChromeCaptionCloseText;
     } else if (pressed && hovered) {
-        textColor = kChromeCaptionTextPressed;
+        textColor = chrome.captionTextPressed;
     } else if (!windowActive) {
-        textColor = win11 ? kChromeCaptionTextInactive : kChromeCaptionTextWin10Inactive;
+        textColor = win11 ? chrome.captionTextInactive : chrome.captionTextWin10Inactive;
     } else {
-        textColor = win11 ? kChromeCaptionText : kChromeCaptionTextWin10;
+        textColor = win11 ? chrome.captionText : chrome.captionTextWin10;
     }
 
     QFont font(QStringList {

@@ -20,6 +20,7 @@
 #include <utility>
 
 #include "settings/SettingsStoreQt.h"
+#include "ui/ChromeStyleQt.h"
 #include "ui/SettingsFormatQt.h"
 
 namespace cnote::ui {
@@ -34,7 +35,7 @@ QString SwatchStyle(std::uint32_t color, bool selected) {
     return QStringLiteral("QPushButton { background-color: %1; border: %2px solid %3; }")
         .arg(FormatHexColor(color))
         .arg(selected ? 2 : 1)
-        .arg(selected ? QStringLiteral("#5B8DEF") : QStringLiteral("#2E3A4A"));
+        .arg(FormatHexColor(selected ? Chrome().accent : Chrome().panelStroke));
 }
 
 }  // namespace
@@ -60,7 +61,7 @@ protected:
         QPainter painter(this);
         const QRect outer = rect().adjusted(0, 0, -1, -1);
         painter.fillRect(outer.adjusted(1, 1, -1, -1), QColor::fromRgb(color_));
-        painter.setPen(QColor(0x2E, 0x3A, 0x4A));
+        painter.setPen(ChromeColor(Chrome().panelStroke));
         painter.drawRect(outer);
     }
 

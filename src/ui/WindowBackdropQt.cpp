@@ -1,5 +1,7 @@
 #include "ui/WindowBackdropQt.h"
 
+#include "ui/ChromeStyleQt.h"
+
 #include <QGuiApplication>
 #include <QWidget>
 
@@ -101,8 +103,8 @@ settings::CanvasBackdrop ApplyWindowBackdrop(QWidget& window, settings::CanvasBa
     }
     if (SystemBackdropsAvailable()) {
         if (acrylic) {
-            // The material takes the window's light/dark mode; cnote's chrome is dark.
-            const BOOL dark = TRUE;
+            // The material takes the window's light/dark mode: the theme's.
+            const BOOL dark = Chrome().dark ? TRUE : FALSE;
             DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkMode, &dark, sizeof(dark));
         }
         const int type = acrylic ? kDwmBackdropTransientWindow : kDwmBackdropAuto;

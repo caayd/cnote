@@ -212,6 +212,36 @@ std::optional<CanvasBackdrop> ParseCanvasBackdropConfigName(std::string_view nam
     return std::nullopt;
 }
 
+const char* ThemeConfigName(Theme theme) {
+    switch (theme) {
+    case Theme::Oled:
+        return "oled";
+    case Theme::Light:
+        return "light";
+    case Theme::Dark:
+    default:
+        return "dark";
+    }
+}
+
+std::optional<Theme> ParseThemeConfigName(std::string_view name) {
+    for (const Theme theme : { Theme::Dark, Theme::Oled, Theme::Light }) {
+        if (name == ThemeConfigName(theme)) {
+            return theme;
+        }
+    }
+    return std::nullopt;
+}
+
+// The canvas colour every settings file stored before themes existed; it
+// reads as the current default, so upgrading moves the canvas off the old
+// blue with the chrome.  Any other stored colour is the user's.
+constexpr std::uint32_t kLegacyDefaultCanvasColor = 0xFF161A21U;
+
+std::uint32_t MigrateCanvasColor(std::uint32_t color) {
+    return color == kLegacyDefaultCanvasColor ? kDefaultCanvasColor : color;
+}
+
 const char* ToolConfigName(Tool tool) {
     switch (tool) {
     case Tool::Select:
@@ -906,6 +936,13 @@ Settings SettingsStoreQt::ParseText(std::string_view text) {
             continue;
         }
 
+        if (key == "theme") {
+            if (const auto parsed = ParseThemeConfigName(value); parsed.has_value()) {
+                settings.theme = *parsed;
+            }
+            continue;
+        }
+
         if (key == "canvas_backdrop") {
             if (const auto parsed = ParseCanvasBackdropConfigName(value); parsed.has_value()) {
                 settings.canvasBackdrop = *parsed;
@@ -915,14 +952,14 @@ Settings SettingsStoreQt::ParseText(std::string_view text) {
 
         if (key == "canvas_color") {
             if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
-                settings.canvasColor = *parsed | 0xFF000000U;
+                settings.canvasColor = MigrateCanvasColor(*parsed | 0xFF000000U);
             }
             continue;
         }
 
         if (key == "acrylic_tint_color") {
             if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
-                settings.acrylicTintColor = *parsed | 0xFF000000U;
+                settings.acrylicTintColor = MigrateCanvasColor(*parsed | 0xFF000000U);
             }
             continue;
         }
@@ -1169,6 +1206,7 @@ std::string SettingsStoreQt::Serialize(const Settings& settings) {
     output << "text_size_large=" << settings.textSizePresets[2] << '\n';
     output << "draw_cursor_kind=" << DrawCursorKindConfigName(settings.drawCursorKind) << '\n';
     output << "draw_cursor_size=" << settings.drawCursorSize << '\n';
+    output << "theme=" << ThemeConfigName(settings.theme) << '\n';
     output << "canvas_backdrop=" << CanvasBackdropConfigName(settings.canvasBackdrop) << '\n';
     output << "canvas_color=" << std::hex << std::uppercase << settings.canvasColor
            << std::dec << std::nouppercase << '\n';

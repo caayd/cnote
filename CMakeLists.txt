@@ -257,6 +257,7 @@ add_library(cnote_ui
     src/ui/SelectionGeometry.cpp
     src/ui/InlineMathTextEdit.cpp
     src/ui/LayoutQt.cpp
+    src/ui/ChromeStyleQt.cpp
     src/ui/ChromeAssetsQt.cpp
     src/ui/ToolbarWidget.cpp
     src/ui/SidebarWidget.cpp

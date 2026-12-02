@@ -1726,7 +1726,7 @@ void TestSidebarDragReorder() {
     if (lineY.has_value()) {
         const QImage painted = sidebar.grab().toImage();
         const QPoint probe = (QPointF(page1.center().x(), *lineY) * painted.devicePixelRatio()).toPoint();
-        Check(painted.pixelColor(probe) == cnote::ui::ChromeColor(cnote::ui::kChromeAccent),
+        Check(painted.pixelColor(probe) == cnote::ui::ChromeColor(cnote::ui::Chrome().accent),
             "the indicator line is painted in the accent colour");
     }
     SendMouse(sidebar, QEvent::MouseButtonRelease, belowPage1, Qt::LeftButton, Qt::NoButton);
@@ -2351,6 +2351,22 @@ void TestBundledIconsMatchSvgRenderer() {
     Check(compared >= 18, "every bundled icon is compared (" + std::to_string(compared) + ")");
 }
 
+// Chrome reads the active theme at paint time: switching the theme repaints
+// the same toolbar in the new palette, with no setting pushed to the widget.
+void TestToolbarPaintsActiveTheme() {
+    namespace s = cnote::settings;
+    cnote::ui::ToolbarWidget toolbar;
+    toolbar.SetSettings(BuildSettings());
+    toolbar.resize(900, static_cast<int>(std::lround(qt::ToolbarHeight(false))));
+    for (const s::Theme theme : { s::Theme::Light, s::Theme::Oled, s::Theme::Dark }) {
+        cnote::ui::SetChromeTheme(theme);
+        const QImage painted = toolbar.grab().toImage();
+        const QPoint corner = (QPointF(1.0, 1.0) * painted.devicePixelRatio()).toPoint();
+        Check(painted.pixelColor(corner) == cnote::ui::ChromeColor(cnote::ui::ChromePaletteFor(theme).toolbarBackground),
+            "the toolbar paints the active theme's background (theme " + std::to_string(static_cast<int>(theme)) + ")");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -2394,6 +2410,7 @@ int main(int argc, char** argv) {
     TestOverlayDismissalConsumesPaletteMenu();
     TestToolbarToolIconsAreBundled();
     TestBundledIconsMatchSvgRenderer();
+    TestToolbarPaintsActiveTheme();
 
     std::printf(g_failures == 0 ? "ALL CHROME CHECKS PASSED\n" : "%d CHROME CHECK(S) FAILED\n", g_failures);
     return g_failures == 0 ? 0 : 1;
