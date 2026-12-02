@@ -351,18 +351,21 @@ void TestMoveSamples(cnote::AppManager& manager) {
     }
     Check(measuredSamples == 12, "every moving sample measured the selection exactly once");
 
+    const std::size_t beforeCommit = canvas.SelectionGeometryRecomputeCount();
     canvas.CommitMoveSelection();
-    // The commit bumps the page epoch; the next query measures the moved
-    // selection once and it must match a cold measurement.
+    // The commit bumps the page epoch and measures the moved selection once
+    // (the region it patches into the page rasters); it must match a cold
+    // measurement.
     ui::SelectionGeometryCache reference;
     const ui::SelectionOutlines& cold = reference.ForPage(
         document, 0, controller->SelectionFor(0), controller->TransientGeneration());
     Check(cold.bounds.has_value(), "the committed move leaves a selectable frame");
     Check(reference.RecomputeCount() == 1U, "a cold query measures the moved selection once");
-    const std::size_t afterCommit = canvas.SelectionGeometryRecomputeCount();
-    static_cast<void>(canvas.HitTestSelectionHandle(probe));
-    Check(canvas.SelectionGeometryRecomputeCount() == afterCommit + 1U,
+    Check(canvas.SelectionGeometryRecomputeCount() == beforeCommit + 1U,
         "the move commit invalidates the cached frame");
+    static_cast<void>(canvas.HitTestSelectionHandle(probe));
+    Check(canvas.SelectionGeometryRecomputeCount() == beforeCommit + 1U,
+        "hover after the commit reuses the moved frame");
 
     // Cancel restores the captured objects and must not leave the moved frame
     // in either view.
@@ -405,6 +408,79 @@ void TestMoveSamples(cnote::AppManager& manager) {
     }
     Check(sameUndone, "undo restores the pre-move selection frame exactly");
 }
+
+// The first frame after releasing a move or transform must already show the
+// committed page.  The commit bumps the page epoch; the canvas used to drop
+// the page's rasters to stale underlay and re-render it under the per-paint
+// budget, so on a page larger than one paint's budget the deferred regions
+// showed the objects back at their start (and missing where they landed) for
+// a frame: a flash on release.
+void TestGestureCommitFrame(cnote::AppManager& manager, bool transform) {
+    auto controller = NewController(manager);
+    Document& document = controller->Session()->document;
+    Page& page = document.PageAt(0);
+    // Ink spread over the whole page, so every region of the raster holds
+    // some of the selection.
+    for (float y = 40.0f; y < page.height - 40.0f; y += 60.0f) {
+        for (float x = 30.0f; x < page.width - 60.0f; x += 70.0f) {
+            page.strokes.push_back(MakeStroke(x, y));
+        }
+    }
+    document.TouchPage(0);
+
+    // Zoomed in so the visible tiles need well above one paint's budget
+    // (kSurfaceRenderBytesPerPaint) to render.
+    const auto frame = [](ui::CanvasWidget& view) {
+        view.resize(3000, 3000);
+        view.SetZoom(ui::CanvasWidget::kMaxZoom);
+        view.CenterOnPage(0);
+    };
+    // Paints until the deferred tiles have filled in.
+    const auto settle = [](ui::CanvasWidget& view) {
+        QImage image = view.grab().toImage();
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            const std::uint64_t renders = view.SurfaceRenderCount();
+            QImage next = view.grab().toImage();
+            if (view.SurfaceRenderCount() == renders && next == image) {
+                break;
+            }
+            image = std::move(next);
+        }
+        return image;
+    };
+    ui::CanvasWidget canvas(*controller);
+    frame(canvas);
+    static_cast<void>(settle(canvas));
+
+    controller->SelectObjects(0, AllSelection(page));
+    if (transform) {
+        ui::SelectionGeometryCache cache;
+        const ui::SelectionOutlines& outlines =
+            cache.ForPage(document, 0, controller->SelectionFor(0), controller->TransientGeneration());
+        Check(outlines.bounds.has_value(), "the commit-frame fixture has a selection frame");
+        const ui::SelectionBounds from = *outlines.bounds;
+        Check(canvas.BeginTransform(ui::TransformRequest { ui::TransformTarget::Stroke, 0U, 0U,
+            ui::TransformHandle::BottomRight, Logical(canvas, Vec2 { from.right, from.bottom }) }),
+            "the commit-frame transform starts");
+        canvas.UpdateTransform(Logical(canvas, Vec2 { from.right - 30.0f, from.bottom - 40.0f }), Qt::NoModifier);
+    } else {
+        canvas.BeginMoveSelection(0);
+        canvas.UpdateMoveSelection(QPointF(23.0, 17.0));
+    }
+    static_cast<void>(canvas.grab());
+    if (transform) {
+        canvas.CommitTransform();
+    } else {
+        canvas.CommitMoveSelection();
+    }
+    const QImage released = canvas.grab().toImage();
+    // A fresh view renders the committed page from scratch.
+    ui::CanvasWidget reference(*controller);
+    frame(reference);
+    Check(released == settle(reference), std::string(transform ? "a transform" : "a move")
+        + " release paints the committed page in its first frame");
+}
+
 
 // The prepared transform must produce exactly the per-point result the old
 // MapSelectionTransformPoint formula produced: same operation order, no FMA
@@ -822,6 +898,14 @@ int main(int argc, char** argv) {
     {
         cnote::AppManager manager;
         TestMoveSamples(manager);
+    }
+    {
+        cnote::AppManager manager;
+        TestGestureCommitFrame(manager, false);
+    }
+    {
+        cnote::AppManager manager;
+        TestGestureCommitFrame(manager, true);
     }
     {
         TestPreparedTransformParity();

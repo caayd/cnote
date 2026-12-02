@@ -2459,54 +2459,57 @@ void CanvasWidget::BeginGestureOverlay(std::size_t pageIndex, bool transform) {
             sorted(gesture_.excluded.latexes);
         }
     }
-    // The vacated region is the selection bounds at gesture begin, inflated by
-    // the widest selected stroke's half width plus a small margin so stroke
-    // caps/joins cannot bleed past the patch.  It is clamped to the page so
-    // the blit origin matches the renderer's clipped region.
-    const std::optional<SelectionBounds> bounds = SelectionBoundsForPage(pageIndex);
-    if (bounds.has_value()) {
-        float margin = 2.0f;
-        const Document& document = controller_.DocumentRef();
-        if (pageIndex < document.PageCount()) {
-            const Page& page = document.PageAt(pageIndex);
-            for (const std::size_t index : gesture_.only.strokes) {
-                if (index < page.strokes.size()) {
-                    margin = std::max(margin, page.strokes[index].style.width * 0.5f + 2.0f);
-                }
-            }
-            gesture_.patchRegion = QRectF(
-                bounds->left - margin, bounds->top - margin,
-                (bounds->right - bounds->left) + margin * 2.0,
-                (bounds->bottom - bounds->top) + margin * 2.0)
-                .intersected(QRectF(0.0, 0.0, page.width, page.height));
+    // The vacated region: the selection's raster footprint at gesture begin.
+    gesture_.patchRegion = GestureRasterRegion(pageIndex, gesture_.only.strokes);
+    // Move gestures blit one cached raster per object.  Only the kind and
+    // index are captured here: the raster's bounds and track point are
+    // measured when it is rendered (first gesture paint), so a move that
+    // already landed before the first paint is not applied twice.
+    if (transform || gesture_.patchRegion.isEmpty()) {
+        return;
+    }
+    const auto addItem = [this](ObjectKind kind, std::size_t index) {
+        GestureItem item;
+        item.kind = kind;
+        item.index = index;
+        gesture_.items.push_back(item);
+    };
+    for (const std::size_t index : gesture_.only.strokes) {
+        addItem(ObjectKind::Stroke, index);
+    }
+    for (const std::size_t index : gesture_.only.images) {
+        addItem(ObjectKind::Image, index);
+    }
+    for (const std::size_t index : gesture_.only.texts) {
+        addItem(ObjectKind::Text, index);
+    }
+    for (const std::size_t index : gesture_.only.latexes) {
+        addItem(ObjectKind::Latex, index);
+    }
+}
 
-            // Move gestures blit one cached raster per object.  Only the kind
-            // and index are captured here: the raster's bounds and track point
-            // are measured when it is rendered (first gesture paint), so a
-            // move that already landed before the first paint is not applied
-            // twice.
-            if (!transform) {
-                const auto addItem = [this](ObjectKind kind, std::size_t index) {
-                    GestureItem item;
-                    item.kind = kind;
-                    item.index = index;
-                    gesture_.items.push_back(item);
-                };
-                for (const std::size_t index : gesture_.only.strokes) {
-                    addItem(ObjectKind::Stroke, index);
-                }
-                for (const std::size_t index : gesture_.only.images) {
-                    addItem(ObjectKind::Image, index);
-                }
-                for (const std::size_t index : gesture_.only.texts) {
-                    addItem(ObjectKind::Text, index);
-                }
-                for (const std::size_t index : gesture_.only.latexes) {
-                    addItem(ObjectKind::Latex, index);
-                }
-            }
+QRectF CanvasWidget::GestureRasterRegion(std::size_t pageIndex, const std::vector<std::size_t>& strokes) const {
+    const std::optional<SelectionBounds> bounds = SelectionBoundsForPage(pageIndex);
+    const Document& document = controller_.DocumentRef();
+    if (!bounds.has_value() || pageIndex >= document.PageCount()) {
+        return {};
+    }
+    // The selection bounds inflated by the widest selected stroke's half
+    // width plus CommitErase's slack (stroke caps and smoothing, glyph
+    // overhang), clamped to the page so the blit origin matches the
+    // renderer's clipped region.
+    const Page& page = document.PageAt(pageIndex);
+    float margin = 4.0f;
+    for (const std::size_t index : strokes) {
+        if (index < page.strokes.size()) {
+            margin = std::max(margin, page.strokes[index].style.width * 0.5f + 4.0f);
         }
     }
+    return QRectF(
+        bounds->left - margin, bounds->top - margin,
+        (bounds->right - bounds->left) + margin * 2.0,
+        (bounds->bottom - bounds->top) + margin * 2.0)
+        .intersected(QRectF(0.0, 0.0, page.width, page.height));
 }
 
 void CanvasWidget::EndGestureOverlay() {
@@ -6329,7 +6332,36 @@ void CanvasWidget::UpdateMoveSelection(const QPointF& logicalDelta) {
 }
 
 void CanvasWidget::CommitMoveSelection() {
-    controller_.CommitPageGesture();
+    CommitGesture();
+}
+
+void CanvasWidget::CommitGesture() {
+    // The gesture changed its objects in place over the pre-gesture raster;
+    // the commit bumps the page epoch.  Left to NotifyDocumentChanged, the
+    // page's rasters became stale underlay and the page re-rendered under the
+    // per-paint budget, so wherever that render was deferred the release
+    // frame showed the objects back at their start: a flash.  Patch the
+    // vacated and the landed regions into the rasters instead (CommitErase).
+    const Document& document = controller_.DocumentRef();
+    const std::optional<std::size_t> gesturePage = controller_.GesturePageIndex();
+    if (gesturePage.has_value() && *gesturePage < document.PageCount()) {
+        const std::size_t pageIndex = *gesturePage;
+        const std::uint64_t epochBefore = document.PageEpoch(pageIndex);
+        // The commit's NotifyDocumentChanged ends the overlay: keep what the
+        // patch needs from it.
+        const QRectF vacated = gesture_.pageIndex == pageIndex ? gesture_.patchRegion : QRectF();
+        const std::vector<std::size_t> strokes = gesture_.only.strokes;
+        committingPages_ = { pageIndex };
+        controller_.CommitPageGesture();
+        committingPages_.clear();
+        if (const std::uint64_t epochAfter = document.PageEpoch(pageIndex); epochAfter != epochBefore) {
+            PatchPageRasters(pageIndex, epochBefore, vacated | GestureRasterRegion(pageIndex, strokes));
+            // Rasters that could not take the patch stay as underlay.
+            MarkPageStale(pageIndex, epochBefore, epochAfter);
+        }
+    } else {
+        controller_.CommitPageGesture();
+    }
     EndGestureOverlay();
     update();
 }
@@ -6517,10 +6549,8 @@ void CanvasWidget::CommitTransform() {
         // gesture.
         return;
     }
-    controller_.CommitPageGesture();
-    EndGestureOverlay();
+    CommitGesture();
     transformSession_.reset();
-    update();
 }
 
 void CanvasWidget::CancelTransform() {
