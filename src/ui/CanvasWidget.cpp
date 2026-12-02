@@ -79,8 +79,9 @@ constexpr float kMaxDrawCursorDiameter = 24.0f;
 constexpr float kEraserMinRadiusPixels = 3.5f;
 constexpr qreal kEraserOutlinePixels = 0.75f;
 
-// Eraser trail look (Excalidraw's EraserTrail): 20% black, repainted every
-// frame (~60 Hz) while it decays; arcs flattened to a quarter logical pixel.
+// Eraser trail look (Excalidraw's EraserTrail): 20% black, 20% white with
+// dark pages on, repainted every frame (~60 Hz) while it decays; arcs
+// flattened to a quarter logical pixel.
 constexpr int kEraserTrailAlpha = 51;
 constexpr int kEraserTrailFrameMs = 16;
 constexpr float kEraserTrailTolerance = 0.25f;
@@ -3464,7 +3465,8 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         update(deferred);
     }
     // The erase drag's fading trail floats above the pages like the
-    // selection chrome (Excalidraw: rgba(0, 0, 0, 0.2) on the light theme).
+    // selection chrome (Excalidraw: rgba(0, 0, 0, 0.2) on the light theme,
+    // rgba(255, 255, 255, 0.2) on the dark one).
     if (const std::int64_t now = eraserTrailClock_.elapsed(); eraserTrail_.Visible(now)) {
         eraserTrailOutline_.vertices.clear();
         eraserTrailOutline_.polygonEnds.clear();
@@ -3483,7 +3485,8 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         painter.save();
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
-        painter.fillPath(eraserTrailPath_, QColor(0, 0, 0, kEraserTrailAlpha));
+        const int shade = darkPages_ != nullptr ? 255 : 0;
+        painter.fillPath(eraserTrailPath_, QColor(shade, shade, shade, kEraserTrailAlpha));
         painter.restore();
     }
     PaintTextCreatePreview(painter);
