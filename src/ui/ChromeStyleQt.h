@@ -56,7 +56,6 @@ struct ChromePalette {
     std::uint32_t sliderThumbActiveBorder;
 
     std::uint32_t formatButtonFill;
-    std::uint32_t formatButtonBorder;
     std::uint32_t formatTextMuted;
     std::uint32_t formatAccentFill;
     std::uint32_t palettePicker;

@@ -256,7 +256,7 @@ float SnapQuickSizeValue(float size, float sliderMax, const std::vector<float>& 
 std::uint64_t g_toolbarLayoutBuildCount = 0;
 std::uint64_t g_toolbarHitTestCount = 0;
 
-// Soft drop shadow (palette wheel, quick-size popup): stacked translucent
+// Soft drop shadow (palette wheel, floating cards): stacked translucent
 // round-joined strokes, so alpha builds up toward the shape's edge.  `lift`
 // deepens it (and, through ShadowDrop, lowers it).
 constexpr int kShadowLayers = 5;
@@ -270,6 +270,19 @@ void StrokeShadow(QPainter& painter, const QPainterPath& path, qreal lift) {
         painter.setPen(QPen(QColor(0, 0, 0, alpha), spread * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPath(path);
     }
+}
+
+// A floating chrome card (the quick-size pill, the text-format bar and its
+// menus): the soft drop shadow, the panel fill and a hairline edge.
+void PaintFloatingCard(QPainter& painter, const QRectF& rect, qreal radius) {
+    QPainterPath shape;
+    shape.addRoundedRect(rect, radius, radius);
+    painter.save();
+    painter.translate(0.0, ShadowDrop(0.0));
+    StrokeShadow(painter, shape, 0.0);
+    painter.restore();
+    ChromeFillRoundedRect(painter, rect, ChromeColor(Chrome().panelFill), radius);
+    ChromeStrokeRoundedRect(painter, rect.adjusted(0.5, 0.5, -0.5, -0.5), ChromeColor(Chrome().panelStroke), 1.0, radius);
 }
 
 }  // namespace
@@ -353,20 +366,10 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const ChromePalette& chrome = Chrome();
         const QPointF origin = -QPointF(bounds_.topLeft());
 
-        // One pill-shaped card on a soft drop shadow (the palette wheel's).
         const QRectF panel = layout_.panelRect.translated(origin);
-        const qreal radius = panel.height() * 0.5;
-        QPainterPath pill;
-        pill.addRoundedRect(panel, radius, radius);
-        painter.save();
-        painter.translate(0.0, ShadowDrop(0.0));
-        StrokeShadow(painter, pill, 0.0);
-        painter.restore();
-        ChromeFillRoundedRect(painter, panel, ChromeColor(chrome.panelFill), radius);
-        ChromeStrokeRoundedRect(painter, panel.adjusted(0.5, 0.5, -0.5, -0.5), ChromeColor(chrome.panelStroke), 1.0, radius);
+        PaintFloatingCard(painter, panel, panel.height() * 0.5);
 
         PaintPreview(painter, layout_.previewRect.translated(origin));
         PaintSample(painter, layout_.sampleRect.translated(origin));
@@ -707,6 +710,7 @@ public:
         sizeMenuOpen_ = false;
         hoveredFontOption_.reset();
         hoveredSizeOption_.reset();
+        hoveredControl_ = Control::None;
         update();
     }
 
@@ -716,58 +720,44 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         const QPointF origin = -QPointF(bounds_.topLeft());
-        ChromePanel(painter, layout_.panelRect.translated(origin));
+        const QRectF panel = layout_.panelRect.translated(origin);
+        PaintFloatingCard(painter, panel, panel.height() * 0.5);
 
-        auto drawButton = [&](const QRectF& rect, const QString& iconName, const QString& fallback, bool active) {
-            const QRectF local = rect.translated(origin);
-            ChromeFillRoundedRect(painter, local, ChromeColor(active ? Chrome().formatAccentFill : Chrome().formatButtonFill));
-            ChromeStrokeRoundedRect(painter, local, ChromeColor(active ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
-            PaintIconOrFallback(painter, local, iconName, fallback, ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted), 13);
-        };
+        // Alignment cycles instead of toggling, so it never takes the active fill.
+        PaintRoundButton(painter, layout_.alignCycleRect.translated(origin), AlignmentIconName(alignment_),
+            QStringLiteral("L"), false, Control::Align);
+        PaintRoundButton(painter, layout_.boldRect.translated(origin), QStringLiteral("text/bold.svg"),
+            QStringLiteral("B"), style_.bold, Control::Bold);
+        PaintRoundButton(painter, layout_.italicRect.translated(origin), QStringLiteral("text/italics.svg"),
+            QStringLiteral("I"), style_.italic, Control::Italic);
+        PaintRoundButton(painter, layout_.underlineRect.translated(origin), QStringLiteral("text/underline.svg"),
+            QStringLiteral("U"), style_.underline, Control::Underline);
 
-        drawButton(layout_.alignCycleRect, AlignmentIconName(alignment_), QStringLiteral("L"), true);
-        drawButton(layout_.boldRect, QStringLiteral("text/bold.svg"), QStringLiteral("B"), style_.bold);
-        drawButton(layout_.italicRect, QStringLiteral("text/italics.svg"), QStringLiteral("I"), style_.italic);
-        drawButton(layout_.underlineRect, QStringLiteral("text/underline.svg"), QStringLiteral("U"), style_.underline);
+        // A hairline between the style toggles and the dropdowns.
+        const qreal dividerX = std::floor((layout_.underlineRect.right() + layout_.sizeDropdownRect.left()) * 0.5)
+            + origin.x() + 0.5;
+        painter.setPen(QPen(ChromeColor(Chrome().panelBorder), 1.0));
+        painter.drawLine(QPointF(dividerX, panel.top() + 14.0), QPointF(dividerX, panel.bottom() - 14.0));
 
-        const QRectF sizeDropdown = layout_.sizeDropdownRect.translated(origin);
-        ChromeFillRoundedRect(painter, sizeDropdown, ChromeColor(Chrome().formatButtonFill));
-        ChromeStrokeRoundedRect(painter, sizeDropdown, ChromeColor(sizeMenuOpen_ ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
         painter.setFont(ChromeFont(13));
-        painter.setPen(ChromeColor(Chrome().textPrimary));
-        painter.drawText(sizeDropdown.adjusted(10.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
-            TextSizePresetLabel(std::min(sizePreset_, sizeOptions_.size() - 1U)));
-
-        const QRectF dropdown = layout_.fontDropdownRect.translated(origin);
-        ChromeFillRoundedRect(painter, dropdown, ChromeColor(Chrome().formatButtonFill));
-        ChromeStrokeRoundedRect(painter, dropdown, ChromeColor(fontMenuOpen_ ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
-        painter.setPen(ChromeColor(Chrome().textPrimary));
-        painter.drawText(dropdown.adjusted(10.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, FontFamilyLabel(style_.fontFamily));
+        PaintDropdown(painter, layout_.sizeDropdownRect.translated(origin),
+            TextSizePresetLabel(std::min(sizePreset_, sizeOptions_.size() - 1U)), sizeMenuOpen_, Control::Size);
+        PaintDropdown(painter, layout_.fontDropdownRect.translated(origin),
+            FontFamilyLabel(style_.fontFamily), fontMenuOpen_, Control::Font);
 
         if (fontMenuOpen_ && layout_.fontMenuRect.isValid()) {
-            painter.setBrush(Qt::NoBrush);
-            ChromePanel(painter, layout_.fontMenuRect.translated(origin));
+            PaintFloatingCard(painter, layout_.fontMenuRect.translated(origin), kMenuRadius);
             for (std::size_t index = 0; index < layout_.fontOptionRects.size(); ++index) {
                 const auto family = static_cast<TextFontFamily>(index);
-                const QRectF option = layout_.fontOptionRects[index].translated(origin);
-                const bool active = style_.fontFamily == family;
-                const bool hovered = hoveredFontOption_.has_value() && *hoveredFontOption_ == family;
-                ChromeFillRoundedRect(painter, option, ChromeColor(active ? Chrome().formatAccentFill : (hovered ? Chrome().buttonFillHover : Chrome().panelFill)), 3.0);
-                painter.setPen(ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted));
-                painter.drawText(option.adjusted(8.0, 0.0, -8.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, FontFamilyLabel(family));
+                PaintMenuOption(painter, layout_.fontOptionRects[index].translated(origin), FontFamilyLabel(family),
+                    style_.fontFamily == family, hoveredFontOption_ == family);
             }
         }
-
         if (sizeMenuOpen_ && layout_.sizeMenuRect.isValid()) {
-            painter.setBrush(Qt::NoBrush);
-            ChromePanel(painter, layout_.sizeMenuRect.translated(origin));
+            PaintFloatingCard(painter, layout_.sizeMenuRect.translated(origin), kMenuRadius);
             for (std::size_t index = 0; index < layout_.sizeOptionRects.size(); ++index) {
-                const QRectF option = layout_.sizeOptionRects[index].translated(origin);
-                const bool active = sizePreset_ == index;
-                const bool hovered = hoveredSizeOption_.has_value() && *hoveredSizeOption_ == index;
-                ChromeFillRoundedRect(painter, option, ChromeColor(active ? Chrome().formatAccentFill : (hovered ? Chrome().buttonFillHover : Chrome().panelFill)), 3.0);
-                painter.setPen(ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted));
-                painter.drawText(option.adjusted(8.0, 0.0, -8.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, TextSizePresetLabel(index));
+                PaintMenuOption(painter, layout_.sizeOptionRects[index].translated(origin), TextSizePresetLabel(index),
+                    sizePreset_ == index, hoveredSizeOption_ == index);
             }
         }
     }
@@ -838,14 +828,6 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
-        if (!fontMenuOpen_ && !sizeMenuOpen_) {
-            if (hoveredFontOption_.has_value() || hoveredSizeOption_.has_value()) {
-                hoveredFontOption_.reset();
-                hoveredSizeOption_.reset();
-                update();
-            }
-            return;
-        }
         const QPointF local = event->position();
         const QPointF origin = -QPointF(bounds_.topLeft());
         std::optional<TextFontFamily> nextFont;
@@ -866,14 +848,105 @@ protected:
                 }
             }
         }
-        if (nextFont != hoveredFontOption_ || nextSize != hoveredSizeOption_) {
+        const Control nextControl = ControlAt(local - origin);
+        if (nextFont != hoveredFontOption_ || nextSize != hoveredSizeOption_ || nextControl != hoveredControl_) {
             hoveredFontOption_ = nextFont;
             hoveredSizeOption_ = nextSize;
+            hoveredControl_ = nextControl;
             update();
         }
     }
 
+    void leaveEvent(QEvent* event) override {
+        if (hoveredControl_ != Control::None || hoveredFontOption_.has_value() || hoveredSizeOption_.has_value()) {
+            hoveredControl_ = Control::None;
+            hoveredFontOption_.reset();
+            hoveredSizeOption_.reset();
+            update();
+        }
+        QWidget::leaveEvent(event);
+    }
+
 private:
+    enum class Control {
+        None,
+        Align,
+        Bold,
+        Italic,
+        Underline,
+        Size,
+        Font,
+    };
+
+    static constexpr qreal kMenuRadius = 12.0;
+    static constexpr qreal kMenuOptionRadius = 8.0;
+
+    // `hostPoint` is in the layout's host coordinates.
+    [[nodiscard]] Control ControlAt(const QPointF& hostPoint) const {
+        const std::pair<const QRectF*, Control> controls[] {
+            { &layout_.alignCycleRect, Control::Align },
+            { &layout_.boldRect, Control::Bold },
+            { &layout_.italicRect, Control::Italic },
+            { &layout_.underlineRect, Control::Underline },
+            { &layout_.sizeDropdownRect, Control::Size },
+            { &layout_.fontDropdownRect, Control::Font },
+        };
+        for (const auto& [rect, control] : controls) {
+            if (ContainsPoint(*rect, hostPoint)) {
+                return control;
+            }
+        }
+        return Control::None;
+    }
+
+    // A round icon button: no fill until hovered; an active toggle takes the
+    // accent fill and the selected-icon tint.
+    void PaintRoundButton(QPainter& painter, const QRectF& rect, const QString& iconName, const QString& fallback,
+        bool active, Control control) const {
+        const ChromePalette& chrome = Chrome();
+        const bool hovered = hoveredControl_ == control;
+        if (active || hovered) {
+            ChromeFillRoundedRect(painter, rect, ChromeColor(active ? chrome.formatAccentFill : chrome.buttonFillHover),
+                rect.height() * 0.5);
+        }
+        const std::uint32_t tint = active ? chrome.iconSelected : (hovered ? chrome.textPrimary : chrome.formatTextMuted);
+        PaintIconOrFallback(painter, rect, iconName, fallback, ChromeColor(tint), 13);
+    }
+
+    // A pill-shaped dropdown with a chevron that points up while its menu is
+    // open; the open one is outlined in the accent.
+    void PaintDropdown(QPainter& painter, const QRectF& rect, const QString& label, bool open, Control control) const {
+        const ChromePalette& chrome = Chrome();
+        const qreal radius = rect.height() * 0.5;
+        ChromeFillRoundedRect(painter, rect,
+            ChromeColor(hoveredControl_ == control && !open ? chrome.buttonFillHover : chrome.formatButtonFill), radius);
+        if (open) {
+            ChromeStrokeRoundedRect(painter, rect.adjusted(0.5, 0.5, -0.5, -0.5), ChromeColor(chrome.accent), 1.0, radius);
+        }
+        painter.setPen(ChromeColor(chrome.textPrimary));
+        painter.drawText(rect.adjusted(14.0, 0.0, -28.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, label);
+
+        const QPointF tip(rect.right() - 16.0, rect.center().y() + (open ? -2.0 : 2.0));
+        const qreal rise = open ? 4.0 : -4.0;
+        QPainterPath chevron;
+        chevron.moveTo(tip.x() - 4.0, tip.y() + rise);
+        chevron.lineTo(tip);
+        chevron.lineTo(tip.x() + 4.0, tip.y() + rise);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(ChromeColor(open ? chrome.accent : chrome.formatTextMuted), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(chevron);
+    }
+
+    void PaintMenuOption(QPainter& painter, const QRectF& option, const QString& label, bool active, bool hovered) const {
+        const ChromePalette& chrome = Chrome();
+        if (active || hovered) {
+            ChromeFillRoundedRect(painter, option, ChromeColor(active ? chrome.formatAccentFill : chrome.buttonFillHover),
+                kMenuOptionRadius);
+        }
+        painter.setPen(ChromeColor(active || hovered ? chrome.textPrimary : chrome.formatTextMuted));
+        painter.drawText(option.adjusted(10.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    }
+
     void CloseMenus() {
         fontMenuOpen_ = false;
         sizeMenuOpen_ = false;
@@ -901,6 +974,7 @@ private:
     bool sizeMenuOpen_ = false;
     std::optional<TextFontFamily> hoveredFontOption_ {};
     std::optional<std::size_t> hoveredSizeOption_ {};
+    Control hoveredControl_ = Control::None;
 };
 
 // ---------------------------------------------------------------------------
