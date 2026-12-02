@@ -270,14 +270,19 @@ SidebarHeaderLayout BuildSidebarHeaderLayout(const QRectF& sidebarRect, bool max
 
 QuickSizePopupLayout BuildQuickSizePopupLayout(const QRectF& clientRect, const QPointF& anchor, qreal previewExtent) {
     QuickSizePopupLayout layout;
-    constexpr qreal panelWidth = 188.0;       // Layout.cpp:259
-    constexpr qreal panelHeight = 38.0;       // Layout.cpp:260
-    const qreal previewBounds = std::max(28.0, previewExtent);  // Layout.cpp:261
-    constexpr qreal cursorGap = 14.0;         // Layout.cpp:262
-    constexpr qreal previewGap = 5.0;         // Layout.cpp:263
+    constexpr qreal panelWidth = 260.0;
+    constexpr qreal panelHeight = 48.0;
+    constexpr qreal padding = 8.0;            // panel edge to the sample and the chip
+    constexpr qreal sampleSize = 32.0;
+    constexpr qreal sliderWidth = 140.0;
+    constexpr qreal chipWidth = 56.0;
+    constexpr qreal chipHeight = 26.0;
+    const qreal previewBounds = std::max(28.0, previewExtent);
+    constexpr qreal cursorGap = 14.0;
+    constexpr qreal previewGap = 6.0;
     const qreal totalHeight = previewBounds + previewGap + panelHeight;
     const qreal toolbarBottom = clientRect.top();
-    constexpr qreal edgePadding = 8.0;        // Layout.cpp:266,268
+    constexpr qreal edgePadding = 12.0;       // >= every QuickSizePopupBounds margin
     const qreal minLeft = clientRect.left() + edgePadding;
     const qreal maxLeft = std::max(minLeft, clientRect.right() - panelWidth - edgePadding);
     const qreal minTop = toolbarBottom + edgePadding;
@@ -288,19 +293,25 @@ QuickSizePopupLayout BuildQuickSizePopupLayout(const QRectF& clientRect, const Q
     top = std::clamp(top, minTop, maxTop);
     const qreal panelTop = top + previewBounds + previewGap;
     layout.panelRect = MakeRect(left, panelTop, left + panelWidth, panelTop + panelHeight);
-    layout.sliderRect = MakeRect(left + 10.0, panelTop + 10.0, left + 144.0, panelTop + 28.0);   // Layout.cpp:275-278
-    layout.valueRect = MakeRect(left + 150.0, panelTop + 6.0, left + 178.0, panelTop + 32.0);    // Layout.cpp:279-282
-    const qreal sliderCenterX = LegacyDiv(layout.sliderRect.left() + layout.sliderRect.right(), 2.0);
+    const qreal sampleTop = panelTop + LegacyDiv(panelHeight - sampleSize, 2.0);
+    layout.sampleRect = MakeRect(left + padding, sampleTop, left + padding + sampleSize, sampleTop + sampleSize);
+    const qreal sliderLeft = layout.sampleRect.right() + padding;
+    layout.sliderRect = MakeRect(sliderLeft, sampleTop, sliderLeft + sliderWidth, sampleTop + sampleSize);
+    const qreal chipTop = panelTop + LegacyDiv(panelHeight - chipHeight, 2.0);
+    const qreal chipRight = left + panelWidth - padding;
+    layout.valueRect = MakeRect(chipRight - chipWidth, chipTop, chipRight, chipTop + chipHeight);
+    const qreal panelCenterX = left + LegacyDiv(panelWidth, 2.0);
     layout.previewRect = MakeRect(
-        sliderCenterX - LegacyDiv(previewBounds, 2.0),
+        panelCenterX - LegacyDiv(previewBounds, 2.0),
         top,
-        sliderCenterX + LegacyDiv(previewBounds, 2.0),
+        panelCenterX + LegacyDiv(previewBounds, 2.0),
         top + previewBounds);
     return layout;
 }
 
 QRectF QuickSizePopupBounds(const QuickSizePopupLayout& layout) {
-    return layout.panelRect.united(layout.previewRect).adjusted(-3.0, -3.0, 3.0, 3.0);  // Layout.cpp:288
+    // Room for the panel's soft drop shadow, which reaches further down.
+    return layout.panelRect.united(layout.previewRect).adjusted(-9.0, -9.0, 9.0, 12.0);
 }
 
 TextFormatPopupLayout BuildTextFormatPopupLayout(const QRectF& canvasRect, const QRectF& editRect, bool fontMenuOpen, bool sizeMenuOpen) {
@@ -499,16 +510,19 @@ bool IsToolbarControlRect(const ToolbarLayout& layout, const ToolbarTitleLayout&
 }
 
 QRectF ToolbarBrushTrackRect(const QRectF& sliderRect) {
+    constexpr qreal thumbRadius = 8.0;
+    constexpr qreal trackHalfHeight = 2.0;
     const qreal centerY = LegacyDiv(sliderRect.top() + sliderRect.bottom(), 2.0);
-    return MakeRect(sliderRect.left() + 10.0, centerY - 3.0, sliderRect.right() - 10.0, centerY + 3.0);  // Layout.cpp:454-459
+    return MakeRect(sliderRect.left() + thumbRadius, centerY - trackHalfHeight,
+        sliderRect.right() - thumbRadius, centerY + trackHalfHeight);
 }
 
 qreal ToolbarBrushThumbCenterX(const QRectF& sliderRect, float brushSize, float maxBrushSize) {
-    const qreal width = std::max(1.0, std::trunc(sliderRect.width()));  // Layout.cpp:462
+    const QRectF track = ToolbarBrushTrackRect(sliderRect);
     const float sliderMax = std::max(1.0f, maxBrushSize);
     const float span = std::max(0.001f, sliderMax - 0.5f);
     const float normalized = std::clamp((std::min(SnapBrushSize(brushSize), sliderMax) - 0.5f) / span, 0.0f, 1.0f);
-    return sliderRect.left() + std::lround(static_cast<qreal>(normalized) * (width - 1.0));
+    return track.left() + std::lround(static_cast<qreal>(normalized) * track.width());
 }
 
 qreal ReservedToolbarHeight(bool autoHide, bool maximized) {

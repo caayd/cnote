@@ -199,6 +199,7 @@ Rects BuildQtRects(const Scenario& scenario, const QFont& font) {
             scenario.clientRect, scenario.anchor, scenario.previewExtent);
         Add(rects, "panelRect", popup.panelRect);
         Add(rects, "previewRect", popup.previewRect);
+        Add(rects, "sampleRect", popup.sampleRect);
         Add(rects, "sliderRect", popup.sliderRect);
         Add(rects, "valueRect", popup.valueRect);
         Add(rects, "bounds", lq::QuickSizePopupBounds(popup));
@@ -528,25 +529,28 @@ const std::vector<FrozenCase> kFrozenGeometry {
         { "contentRect", 0.0, 0.0, 176.0, 921.0 },
     } },
     { "quick-size clamp left", {
-        { "panelRect", 8.0, 41.0, 196.0, 79.0 },
-        { "previewRect", 71.0, 8.0, 99.0, 36.0 },
-        { "sliderRect", 18.0, 51.0, 152.0, 69.0 },
-        { "valueRect", 158.0, 47.0, 186.0, 73.0 },
-        { "bounds", 5.0, 5.0, 199.0, 82.0 },
+        { "panelRect", 12.0, 46.0, 272.0, 94.0 },
+        { "previewRect", 128.0, 12.0, 156.0, 40.0 },
+        { "sampleRect", 20.0, 54.0, 52.0, 86.0 },
+        { "sliderRect", 60.0, 54.0, 200.0, 86.0 },
+        { "valueRect", 208.0, 57.0, 264.0, 83.0 },
+        { "bounds", 3.0, 3.0, 281.0, 106.0 },
     } },
     { "quick-size clamp right odd preview", {
-        { "panelRect", 1204.0, 42.0, 1392.0, 80.0 },
-        { "previewRect", 1267.0, 8.0, 1295.0, 37.0 },
-        { "sliderRect", 1214.0, 52.0, 1348.0, 70.0 },
-        { "valueRect", 1354.0, 48.0, 1382.0, 74.0 },
-        { "bounds", 1201.0, 5.0, 1395.0, 83.0 },
+        { "panelRect", 1128.0, 47.0, 1388.0, 95.0 },
+        { "previewRect", 1244.0, 12.0, 1272.0, 41.0 },
+        { "sampleRect", 1136.0, 55.0, 1168.0, 87.0 },
+        { "sliderRect", 1176.0, 55.0, 1316.0, 87.0 },
+        { "valueRect", 1324.0, 58.0, 1380.0, 84.0 },
+        { "bounds", 1119.0, 3.0, 1397.0, 107.0 },
     } },
     { "quick-size clamp bottom", {
-        { "panelRect", 606.0, 908.0, 794.0, 946.0 },
-        { "previewRect", 651.0, 839.0, 715.0, 903.0 },
-        { "sliderRect", 616.0, 918.0, 750.0, 936.0 },
-        { "valueRect", 756.0, 914.0, 784.0, 940.0 },
-        { "bounds", 603.0, 836.0, 797.0, 949.0 },
+        { "panelRect", 570.0, 898.0, 830.0, 946.0 },
+        { "previewRect", 668.0, 828.0, 732.0, 892.0 },
+        { "sampleRect", 578.0, 906.0, 610.0, 938.0 },
+        { "sliderRect", 618.0, 906.0, 758.0, 938.0 },
+        { "valueRect", 766.0, 909.0, 822.0, 935.0 },
+        { "bounds", 561.0, 819.0, 839.0, 958.0 },
     } },
     { "text-format panel", {
         { "panelRect", 100.0, 246.0, 494.0, 290.0 },
@@ -616,12 +620,12 @@ const std::vector<FrozenCase> kFrozenGeometry {
         { "hitOuterCircle", 1291.0, 851.0, 1387.0, 947.0 },
     } },
     { "brush slider helpers", {
-        { "trackRect", 20.0, 37.0, 200.0, 43.0 },
-        { "thumbCenterX", 10.0, 0.0, 10.0, 0.0 },
-        { "thumbCenterX", 15.0, 0.0, 15.0, 0.0 },
-        { "thumbCenterX", 38.0, 0.0, 38.0, 0.0 },
+        { "trackRect", 18.0, 38.0, 202.0, 42.0 },
+        { "thumbCenterX", 18.0, 0.0, 18.0, 0.0 },
+        { "thumbCenterX", 23.0, 0.0, 23.0, 0.0 },
+        { "thumbCenterX", 44.0, 0.0, 44.0, 0.0 },
         { "thumbCenterX", 127.0, 0.0, 127.0, 0.0 },
-        { "thumbCenterX", 209.0, 0.0, 209.0, 0.0 },
+        { "thumbCenterX", 202.0, 0.0, 202.0, 0.0 },
     } },
 };
 // FROZEN-GEOMETRY-END

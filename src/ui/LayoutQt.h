@@ -98,9 +98,13 @@ struct SidebarHeaderLayout {
     QRectF contentRect;
 };
 
+// The Ctrl+W brush/eraser size popup: a pill-shaped panel holding the tool
+// sample, the size slider and the editable value chip, with the true-size
+// preview floating above it.
 struct QuickSizePopupLayout {
     QRectF panelRect;
     QRectF previewRect;
+    QRectF sampleRect;
     QRectF sliderRect;
     QRectF valueRect;
 };
@@ -197,6 +201,9 @@ std::optional<std::size_t> PaletteWheelIndexAtPoint(const PaletteWheelLayout& la
 // Exclusive right/bottom edges, matching Win32 PtInRect (Layout.cpp:444-462).
 bool IsToolbarControlRect(const ToolbarLayout& layout, const ToolbarTitleLayout& titleLayout, const QPointF& cursor);
 
+// The slider's visible track inside its hit rect, inset by the thumb radius so
+// the thumb never leaves the rect; the thumb centre maps 0.5..maxBrushSize
+// linearly across the track.
 QRectF ToolbarBrushTrackRect(const QRectF& sliderRect);
 qreal ToolbarBrushThumbCenterX(const QRectF& sliderRect, float brushSize, float maxBrushSize = 20.0f);
 
