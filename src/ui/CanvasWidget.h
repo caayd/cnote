@@ -287,8 +287,8 @@ public:
     // Diagnostics used by the gate harness/timings.
     // Page-surface re-renders (a signature change) and scale/DPR cache misses.
     [[nodiscard]] std::uint64_t SurfaceRenderCount() const { return surfaceRenders_; }
-    // Region re-renders written into cached rasters by an erase commit
-    // instead of re-rendering the page.
+    // Region re-renders written into cached rasters by an erase, edit or
+    // move/transform commit instead of re-rendering the page.
     [[nodiscard]] std::uint64_t SurfacePatchCount() const { return surfacePatches_; }
     // How many times the erase/scratch bounds cache has measured a page; one
     // per page epoch, not per pointer sample (diag for the bounds work).
@@ -625,6 +625,13 @@ private:
     // lists, vacated-region patch, per-object rasters for moves) and clears
     // it on commit.
     void BeginGestureOverlay(std::size_t pageIndex, bool transform);
+    // Page-space region a page's selected objects paint into its rasters:
+    // the selection bounds with stroke-width and overhang slack.  Empty
+    // without a selection.
+    [[nodiscard]] QRectF GestureRasterRegion(std::size_t pageIndex, const std::vector<std::size_t>& strokes) const;
+    // Commits the page gesture (move or transform), patches its vacated and
+    // landed regions into the page's rasters and clears the overlay.
+    void CommitGesture();
     // Ensures the page's raster at `view`'s scale exists (full surface, or the
     // visible tiles above the budget).  Consumes `renderBudget` bytes; sets
     // `deferred` when the budget ran out before the page was complete.
