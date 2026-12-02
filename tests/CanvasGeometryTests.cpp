@@ -25,7 +25,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 #include <thread>
 
 #include <QApplication>
@@ -43,6 +46,7 @@
 #include "Document.h"
 #include "latex/LatexEngine.h"
 #include "qt/QtDocumentController.h"
+#include "render/PageRecolor.h"
 #include "shell/AppManager.h"
 #include "Unicode.h"
 #include "text/TextEditingQt.h"
@@ -988,6 +992,44 @@ int main(int argc, char** argv) {
         std::printf("ERASER-TRAIL during=%d after=%d\n", duringDrag, afterRelease);
         Check(duringDrag > 100, "an erase drag paints its trail");
         Check(afterRelease == 0, "the eraser trail fades out after release");
+    }
+    // (f3) With dark pages on the trail is 20% white: 20% black on dark paper
+    // barely shows.
+    {
+        constexpr std::uint32_t kDarkPaper = 0xFF202020U;
+        canvas.SetDarkPages(std::make_shared<const cnote::render::DarkPages>(
+            kDarkPaper, 0xFFE0E0E0U, std::vector<std::uint32_t> {}, std::vector<std::uint32_t> {}));
+        const QPointF center(canvas.rect().center());
+        const double dpr = canvas.devicePixelRatioF();
+        const QRect area = QRectF((center + QPointF(-130.0, -40.0)) * dpr, (center + QPointF(130.0, 40.0)) * dpr)
+            .toAlignedRect();
+        // 20% white over 0x20 paper is a neutral gray of about 0x4D, lighter
+        // than the paper; 20% black would be darker than it.
+        const auto trailPixels = [&area](const QImage& image) {
+            int count = 0;
+            const QRect clipped = area.intersected(image.rect());
+            for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
+                for (int x = clipped.left(); x <= clipped.right(); ++x) {
+                    const QRgb pixel = image.pixel(x, y);
+                    const int r = qRed(pixel);
+                    count += (r >= 0x40 && r <= 0x5A && std::abs(r - qGreen(pixel)) < 6 && std::abs(r - qBlue(pixel)) < 6) ? 1 : 0;
+                }
+            }
+            return count;
+        };
+        Check(trailPixels(canvas.grab().toImage()) == 0, "no light eraser trail on the dark page before erasing");
+        SendMouse(canvas, QEvent::MouseButtonPress, center + QPointF(-100.0, 0.0), Qt::LeftButton, Qt::LeftButton);
+        for (int step = 1; step <= 20; ++step) {
+            SendMouse(canvas, QEvent::MouseMove, center + QPointF(-100.0 + (10.0 * step), 0.0), Qt::NoButton, Qt::LeftButton);
+        }
+        const int duringDrag = trailPixels(canvas.grab().toImage());
+        SendMouse(canvas, QEvent::MouseButtonRelease, center + QPointF(100.0, 0.0), Qt::LeftButton, Qt::NoButton);
+        Pump(350);
+        const int afterRelease = trailPixels(canvas.grab().toImage());
+        std::printf("ERASER-TRAIL dark during=%d after=%d\n", duringDrag, afterRelease);
+        Check(duringDrag > 100, "an erase drag on a dark page paints a light trail");
+        Check(afterRelease == 0, "the light eraser trail fades out after release");
+        canvas.SetDarkPages(nullptr);
     }
     canvas.SetTool(ui::Tool::Draw);
 
