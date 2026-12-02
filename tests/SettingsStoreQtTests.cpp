@@ -112,6 +112,7 @@ bool SameSettings(const cnote::settings::Settings& a, const cnote::settings::Set
     if (a.textSizePresets != b.textSizePresets) return fail("textSizePresets");
     if (a.drawCursorKind != b.drawCursorKind) return fail("drawCursorKind");
     if (a.drawCursorSize != b.drawCursorSize) return fail("drawCursorSize");
+    if (a.theme != b.theme) return fail("theme");
     if (a.canvasBackdrop != b.canvasBackdrop) return fail("canvasBackdrop");
     if (a.canvasColor != b.canvasColor) return fail("canvasColor");
     if (a.acrylicTintColor != b.acrylicTintColor) return fail("acrylicTintColor");
@@ -388,6 +389,7 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     payload << "brush_size_presets= 3 , 1.5 ,1.5, 2 \n";
     payload << "draw_cursor_kind=precision_crosshair\n";
     payload << "draw_cursor_size=1\n";
+    payload << "theme=light\n";
     payload << "canvas_backdrop=acrylic\n";
     payload << "canvas_color=00102030\n";
     payload << "acrylic_tint_color=FF405060\n";
@@ -449,6 +451,7 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     Check(settings.brushSizePresets == std::vector<float>({ 1.5f, 2.0f, 3.0f }), "brush presets snap, sort and dedupe");
     Check(settings.drawCursorKind == s::DrawCursorKind::PrecisionCrosshair, "draw_cursor_kind parsed");
     Check(settings.drawCursorSize == 4.0f, "draw_cursor_size clamps to 4");
+    Check(settings.theme == s::Theme::Light, "theme parsed");
     Check(settings.canvasBackdrop == s::CanvasBackdrop::Acrylic, "canvas_backdrop parsed");
     Check(settings.canvasColor == 0xFF102030U, "canvas_color parsed as opaque hex");
     Check(settings.acrylicTintColor == 0xFF405060U, "acrylic_tint_color parsed as hex");
@@ -565,6 +568,7 @@ void PersistenceKeepsPreviousFile(const std::filesystem::path& scratch) {
     cnote::settings::Settings settings;
     settings.palette = { 0xFF010203U, 0xFF040506U };
     settings.autoHideToolbar = true;
+    settings.theme = cnote::settings::Theme::Oled;
     settings.canvasBackdrop = cnote::settings::CanvasBackdrop::Transparent;
     settings.canvasColor = 0xFF203040U;
     settings.acrylicTintColor = 0xFF506070U;
@@ -658,6 +662,21 @@ void SharedParsedSettingsAreReused(const std::filesystem::path& scratch) {
         "an externally changed file is parsed again");
 }
 
+// Files written before themes stored the old blue canvas default; it reads as
+// the dark theme's canvas, while any other colour and an unknown theme keep
+// what the file or the default says.
+void LegacyCanvasColorMigrates() {
+    namespace s = cnote::settings;
+    const s::Settings legacy = s::SettingsStoreQt::ParseText(
+        "canvas_color=FF161A21\nacrylic_tint_color=161A21\ntheme=sepia\n");
+    Check(legacy.canvasColor == s::kDefaultCanvasColor, "the legacy canvas default reads as the theme default");
+    Check(legacy.acrylicTintColor == s::kDefaultCanvasColor, "the legacy tint default reads as the theme default");
+    Check(legacy.theme == s::Theme::Dark, "an unknown theme keeps the dark default");
+    const s::Settings custom = s::SettingsStoreQt::ParseText("canvas_color=FF161A22\ntheme=oled\n");
+    Check(custom.canvasColor == 0xFF161A22U, "a user canvas colour is kept");
+    Check(custom.theme == s::Theme::Oled, "theme=oled parses");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -673,6 +692,7 @@ int main(int argc, char** argv) {
     PathResolution(scratch);
     PersistenceKeepsPreviousFile(scratch);
     SharedParsedSettingsAreReused(scratch);
+    LegacyCanvasColorMigrates();
 
     std::error_code error;
     std::filesystem::remove_all(scratch, error);

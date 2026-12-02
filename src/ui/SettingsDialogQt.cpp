@@ -29,6 +29,7 @@
 #include <cmath>
 #include <utility>
 
+#include "ui/ChromeStyleQt.h"
 #include "ui/SettingsFormatQt.h"
 #include "ui/WindowBackdropQt.h"
 
@@ -199,7 +200,8 @@ QString FormatRgbColor(std::uint32_t color) {
 }
 
 QString ColorButtonStyle(std::uint32_t color) {
-    return QStringLiteral("QPushButton { background-color: %1; border: 1px solid #2E3A4A; }").arg(FormatRgbColor(color));
+    return QStringLiteral("QPushButton { background-color: %1; border: 1px solid %2; }")
+        .arg(FormatRgbColor(color), FormatRgbColor(Chrome().panelStroke));
 }
 
 // A hex field and a swatch button that opens a colour picker.
@@ -480,6 +482,16 @@ void SettingsDialogQt::buildViewPage() {
     QWidget* page = nullptr;
     QVBoxLayout* pageLayout = AddPage(categoryTabs_, QStringLiteral("View"), page);
 
+    QFormLayout* appearance = AddFormGroup(pageLayout, QStringLiteral("Appearance"), page);
+    themeCombo_ = new QComboBox(page);
+    themeCombo_->setObjectName(QStringLiteral("themeCombo"));
+    themeCombo_->setToolTip(QStringLiteral("Colors of the toolbar, sidebar and menus. Picking one also resets the canvas colors."));
+    // Item index == settings::Theme value.
+    themeCombo_->addItem(QStringLiteral("Dark"));
+    themeCombo_->addItem(QStringLiteral("OLED (black)"));
+    themeCombo_->addItem(QStringLiteral("Light"));
+    AddFormRow(appearance, QStringLiteral("Theme"), themeCombo_);
+
     QFormLayout* cursor = AddFormGroup(pageLayout, QStringLiteral("Cursor"), page);
     drawCursorKindCombo_ = new QComboBox(page);
     drawCursorKindCombo_->setObjectName(QStringLiteral("drawCursorKindCombo"));
@@ -560,6 +572,18 @@ void SettingsDialogQt::buildViewPage() {
         const bool dotCursor = settings_.drawCursorKind == settings::DrawCursorKind::Dot;
         drawCursorSizeSlider_->setEnabled(dotCursor);
         drawCursorSizeLabel_->setEnabled(dotCursor);
+    });
+    connect(themeCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (refreshing_ || index < 0) return;
+        settings::Settings candidate = settings_;
+        candidate.theme = static_cast<settings::Theme>(index);
+        candidate.canvasColor = settings::ThemeCanvasColor(candidate.theme);
+        candidate.acrylicTintColor = candidate.canvasColor;
+        if (!persist(std::move(candidate))) {
+            const QSignalBlocker block(themeCombo_);
+            themeCombo_->setCurrentIndex(static_cast<int>(settings_.theme));
+        }
+        refreshColorControls();
     });
     connect(canvasBackdropCombo_, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (refreshing_ || index < 0) return;
@@ -827,6 +851,7 @@ void SettingsDialogQt::refreshOptionControls() {
     const QSignalBlocker blockDashGap(dashGapSlider_);
     const QSignalBlocker blockAutoSave(autoSaveSlider_);
     const QSignalBlocker blockCursorKind(drawCursorKindCombo_);
+    const QSignalBlocker blockTheme(themeCombo_);
     const QSignalBlocker blockCanvasBackdrop(canvasBackdropCombo_);
     const QSignalBlocker blockDefaultPageSize(defaultPageSizeCombo_);
     const QSignalBlocker blockAutoHide(autoHideToolbarCheck_);
@@ -842,6 +867,7 @@ void SettingsDialogQt::refreshOptionControls() {
     dashGapSlider_->setValue(static_cast<int>(std::lround(settings_.dashGap * 10.0f)));
     autoSaveSlider_->setValue(static_cast<int>(settings_.autoSaveIntervalSeconds));
     drawCursorKindCombo_->setCurrentIndex(settings_.drawCursorKind == settings::DrawCursorKind::PrecisionCrosshair ? 1 : 0);
+    themeCombo_->setCurrentIndex(static_cast<int>(settings_.theme));
     canvasBackdropCombo_->setCurrentIndex(static_cast<int>(settings_.canvasBackdrop));
     defaultPageSizeCombo_->setCurrentIndex(static_cast<int>(
         std::min(settings_.defaultPageSizePreset, DimensionPresets().size() - 1U)));

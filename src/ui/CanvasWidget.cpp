@@ -56,9 +56,6 @@ using render::PageObjectBounds;
 
 namespace {
 
-// Reference App::PaintPage page border: 1 px RGB(94, 105, 121).
-constexpr std::uint32_t kPageBorderColor = 0xFF5E6979U;
-
 // Reference App::ClampViewportPan slack.
 constexpr float kSlackRatio = 0.2f;
 constexpr float kHorizontalSlackMin = 96.0f;
@@ -111,7 +108,7 @@ constexpr int kLatexPopupPageStep = 8;
 // a 1 px frame 4 px outside the selection, 8 px round-cornered corner handles
 // 2 px past the frame corners, and a round rotate handle 18 px above the frame.
 // Sides have no visible handle; a band along each frame edge resizes instead.
-constexpr QRgb kSelectionColor = 0xFF6965DBU;
+constexpr QRgb kSelectionColor = kChromeSelectionAccent;
 constexpr qreal kSelectionFramePadding = 4.0;
 constexpr qreal kSelectionHandleSize = 8.0;
 constexpr qreal kSelectionHandleCornerRadius = 2.0;
@@ -2893,7 +2890,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
         // A document is opening in the background: no page of the one it
         // replaces, and no blank page that would flash before it.
         painter.setFont(ChromeFont(14));
-        painter.setPen(ChromeColor(kChromeTextMuted));
+        painter.setPen(ChromeColor(Chrome().textMuted));
         painter.drawText(rect(), Qt::AlignCenter, loadingLabel_);
         return;
     }
@@ -3444,7 +3441,7 @@ void CanvasWidget::paintEvent(QPaintEvent* event) {
 
         // Page border, drawn on top of the page edge like the reference.
         painter.save();
-        painter.setPen(QPen(QColor::fromRgba(kPageBorderColor), 1.0));
+        painter.setPen(QPen(ChromeColor(Chrome().pageBorder), 1.0));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(view.rect.adjusted(0.5, 0.5, -0.5, -0.5));
         painter.restore();

@@ -137,6 +137,7 @@ void ControlInventory(const std::filesystem::path& scratch) {
             { "quickSizeSliderMaxEdit", "Sizes" },
             { "brushSizePresetEdit", "Sizes" },
             { "textSizePresetEdit1", "Sizes" },
+            { "themeCombo", "View" },
             { "drawCursorKindCombo", "View" },
             { "drawCursorSizeSlider", "View" },
             { "canvasBackdropCombo", "View" },
@@ -395,6 +396,18 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     Check(settings.drawCursorKind == s::DrawCursorKind::Dot, "cursor kind combo restores the dot");
     Check(cursorSize->isEnabled(), "cursor size re-enables for the dot");
 
+    // A theme pick persists and resets both canvas colours to the theme's.
+    auto* theme = Find<QComboBox>(dialog, "themeCombo");
+    Check(theme->count() == 3 && theme->currentIndex() == static_cast<int>(s::Theme::Dark), "theme combo starts on Dark");
+    theme->setCurrentIndex(static_cast<int>(s::Theme::Light));
+    Check(settings.theme == s::Theme::Light && settings.canvasColor == s::ThemeCanvasColor(s::Theme::Light)
+            && settings.acrylicTintColor == s::ThemeCanvasColor(s::Theme::Light),
+        "picking Light applies its canvas colors");
+    Check(s::SettingsStoreQt(path).Load().theme == s::Theme::Light, "the theme persists");
+    theme->setCurrentIndex(static_cast<int>(s::Theme::Dark));
+    Check(settings.theme == s::Theme::Dark && settings.canvasColor == s::kDefaultCanvasColor,
+        "picking Dark restores the default canvas");
+
     auto* backdrop = Find<QComboBox>(dialog, "canvasBackdropCombo");
     auto* canvasColor = Find<QLineEdit>(dialog, "canvasColorEdit");
     auto* tintColor = Find<QLineEdit>(dialog, "acrylicTintColorEdit");
@@ -413,7 +426,7 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     Check(rowShown(canvasColor) && !rowShown(tintColor) && !rowShown(tintOpacity), "solid shows only the color row");
     canvasColor->setText(QStringLiteral("nope"));
     canvasColor->editingFinished();
-    Check(settings.canvasColor == s::kDefaultCanvasColor && canvasColor->text() == QStringLiteral("#161A21"),
+    Check(settings.canvasColor == s::kDefaultCanvasColor && canvasColor->text() == QStringLiteral("#1C1C1C"),
         "invalid canvas color keeps and restores the value");
     canvasColor->setText(QStringLiteral("#80AABBCC"));
     canvasColor->editingFinished();

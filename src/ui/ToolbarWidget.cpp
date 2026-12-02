@@ -52,14 +52,6 @@ constexpr int kMaxPaletteMenuColumns = 4;        // Layout.cpp:377
 // Palette-wheel paint.  Slices are separate rounded cards floating on soft
 // shadows; the hovered one lifts (grows outward, slides off the centre and
 // casts a deeper shadow), animated together with the wheel's open fade.
-constexpr std::uint32_t kWheelUnselectedFill = 0xF5202934U;   // App.cpp:6855 (245,32,41,52)
-constexpr std::uint32_t kWheelSliceEdge = 0x30FFFFFFU;        // hairline so dark slices read on dark chrome
-constexpr std::uint32_t kWheelSelectionTab = kChromeAccent;   // selected-entry arc outside the slice
-constexpr std::uint32_t kWheelToolIconTint = 0xFFE8EEF5U;     // App.cpp:6892 RGB(232,238,245)
-constexpr std::uint32_t kWheelSelectedIconTint = 0xFFFFFFFFU;  // App.cpp:6892
-constexpr std::uint32_t kWheelCenterFill = 0xFF121820U;       // App.cpp:7022 (255,18,24,32)
-constexpr std::uint32_t kWheelZoomCenterFill = 0xFF253A4EU;   // App.cpp:7021 (255,37,58,78)
-constexpr std::uint32_t kWheelZoomCenterBorder = 0xEB84BFFFU;  // App.cpp:7036 (235,132,191,255)
 constexpr qreal kPaletteWheelSliceGapDip = 5.0;               // even gap between neighbouring slices
 constexpr qreal kPaletteWheelRingGapDip = 6.0;                // gap between the centre disc and the slices
 constexpr qreal kPaletteWheelCornerDip = 7.0;                 // slice corner radius (outer corners)
@@ -358,14 +350,14 @@ protected:
 
         const QRectF slider = layout_.sliderRect.translated(origin);
         const QRectF track = qt::ToolbarBrushTrackRect(layout_.sliderRect).translated(origin);
-        ChromeFillRoundedRect(painter, track, ChromeColor(kChromeSliderTrack), 3.0);
+        ChromeFillRoundedRect(painter, track, ChromeColor(Chrome().sliderTrack), 3.0);
         const qreal thumbX = qt::ToolbarBrushThumbCenterX(layout_.sliderRect, brushSize_, sliderMax_) + origin.x();
         QRectF fill = track;
         fill.setRight(std::max(track.left() + 1.0, thumbX + 1.0));
-        ChromeFillRoundedRect(painter, fill, ChromeColor(kChromeAccent), 3.0);
+        ChromeFillRoundedRect(painter, fill, ChromeColor(Chrome().accent), 3.0);
 
         if (!presets_.empty()) {
-            painter.setPen(QPen(QColor(228, 233, 240), 1.0));
+            painter.setPen(QPen(ChromeColor(Chrome().sliderTick), 1.0));
             for (const float preset : presets_) {
                 if (preset > sliderMax_) {
                     continue;
@@ -377,21 +369,21 @@ protected:
 
         const qreal half = kQuickSizeThumbHalfDip;
         const QRectF thumb(thumbX - half, slider.center().y() - half, half * 2.0 + 1.0, half * 2.0 + 1.0);
-        ChromeFillRoundedRect(painter, thumb, ChromeColor(kChromeSliderThumb), 3.0);
-        ChromeStrokeRoundedRect(painter, thumb, dragging_ ? ChromeColor(kChromeSliderThumbActiveBorder) : ChromeColor(kChromeSliderThumbBorder), 1.0, 3.0);
+        ChromeFillRoundedRect(painter, thumb, ChromeColor(Chrome().sliderThumb), 3.0);
+        ChromeStrokeRoundedRect(painter, thumb, dragging_ ? ChromeColor(Chrome().sliderThumbActiveBorder) : ChromeColor(Chrome().sliderThumbBorder), 1.0, 3.0);
 
         const QRectF valueRect = layout_.valueRect.translated(origin);
         painter.setFont(ChromeFont(13));
         if (editing_) {
-            ChromeStrokeRoundedRect(painter, valueRect, ChromeColor(kChromeAccent), 1.0, 3.0);
+            ChromeStrokeRoundedRect(painter, valueRect, ChromeColor(Chrome().accent), 1.0, 3.0);
             const QRectF textRect = valueRect.adjusted(5.0, 0.0, -5.0, 0.0);
-            painter.setPen(ChromeColor(kChromeSelectionBorder));
+            painter.setPen(ChromeColor(Chrome().selectionBorder));
             painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, editText_);
             const qreal advance = QFontMetricsF(ChromeFont(13)).horizontalAdvance(editText_);
             const qreal caretX = std::min(textRect.right() - 1.0, textRect.left() + advance + 1.0);
             painter.drawLine(QPointF(caretX, valueRect.top() + 6.0), QPointF(caretX, valueRect.bottom() - 6.0));
         } else {
-            painter.setPen(ChromeColor(kChromeTextPrimary));
+            painter.setPen(ChromeColor(Chrome().textPrimary));
             painter.drawText(valueRect, Qt::AlignLeft | Qt::AlignVCenter, FormatBrushSizeValue(brushSize_));
         }
     }
@@ -602,9 +594,9 @@ protected:
 
         auto drawButton = [&](const QRectF& rect, const QString& iconName, const QString& fallback, bool active) {
             const QRectF local = rect.translated(origin);
-            ChromeFillRoundedRect(painter, local, ChromeColor(active ? kChromeFormatAccentFill : kChromeFormatButtonFill));
-            ChromeStrokeRoundedRect(painter, local, ChromeColor(active ? kChromeAccent : kChromeFormatButtonBorder), 1.0);
-            PaintIconOrFallback(painter, local, iconName, fallback, ChromeColor(active ? kChromeTextPrimary : kChromeFormatTextMuted), 13);
+            ChromeFillRoundedRect(painter, local, ChromeColor(active ? Chrome().formatAccentFill : Chrome().formatButtonFill));
+            ChromeStrokeRoundedRect(painter, local, ChromeColor(active ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
+            PaintIconOrFallback(painter, local, iconName, fallback, ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted), 13);
         };
 
         drawButton(layout_.alignCycleRect, AlignmentIconName(alignment_), QStringLiteral("L"), true);
@@ -613,17 +605,17 @@ protected:
         drawButton(layout_.underlineRect, QStringLiteral("text/underline.svg"), QStringLiteral("U"), style_.underline);
 
         const QRectF sizeDropdown = layout_.sizeDropdownRect.translated(origin);
-        ChromeFillRoundedRect(painter, sizeDropdown, ChromeColor(kChromeFormatButtonFill));
-        ChromeStrokeRoundedRect(painter, sizeDropdown, ChromeColor(sizeMenuOpen_ ? kChromeAccent : kChromeFormatButtonBorder), 1.0);
+        ChromeFillRoundedRect(painter, sizeDropdown, ChromeColor(Chrome().formatButtonFill));
+        ChromeStrokeRoundedRect(painter, sizeDropdown, ChromeColor(sizeMenuOpen_ ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
         painter.setFont(ChromeFont(13));
-        painter.setPen(ChromeColor(kChromeTextPrimary));
+        painter.setPen(ChromeColor(Chrome().textPrimary));
         painter.drawText(sizeDropdown.adjusted(10.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter,
             TextSizePresetLabel(std::min(sizePreset_, sizeOptions_.size() - 1U)));
 
         const QRectF dropdown = layout_.fontDropdownRect.translated(origin);
-        ChromeFillRoundedRect(painter, dropdown, ChromeColor(kChromeFormatButtonFill));
-        ChromeStrokeRoundedRect(painter, dropdown, ChromeColor(fontMenuOpen_ ? kChromeAccent : kChromeFormatButtonBorder), 1.0);
-        painter.setPen(ChromeColor(kChromeTextPrimary));
+        ChromeFillRoundedRect(painter, dropdown, ChromeColor(Chrome().formatButtonFill));
+        ChromeStrokeRoundedRect(painter, dropdown, ChromeColor(fontMenuOpen_ ? Chrome().accent : Chrome().formatButtonBorder), 1.0);
+        painter.setPen(ChromeColor(Chrome().textPrimary));
         painter.drawText(dropdown.adjusted(10.0, 0.0, -10.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, FontFamilyLabel(style_.fontFamily));
 
         if (fontMenuOpen_ && layout_.fontMenuRect.isValid()) {
@@ -634,8 +626,8 @@ protected:
                 const QRectF option = layout_.fontOptionRects[index].translated(origin);
                 const bool active = style_.fontFamily == family;
                 const bool hovered = hoveredFontOption_.has_value() && *hoveredFontOption_ == family;
-                ChromeFillRoundedRect(painter, option, ChromeColor(active ? kChromeFormatAccentFill : (hovered ? kChromeButtonFillHover : kChromePanelFill)), 3.0);
-                painter.setPen(ChromeColor(active ? kChromeTextPrimary : kChromeFormatTextMuted));
+                ChromeFillRoundedRect(painter, option, ChromeColor(active ? Chrome().formatAccentFill : (hovered ? Chrome().buttonFillHover : Chrome().panelFill)), 3.0);
+                painter.setPen(ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted));
                 painter.drawText(option.adjusted(8.0, 0.0, -8.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, FontFamilyLabel(family));
             }
         }
@@ -647,8 +639,8 @@ protected:
                 const QRectF option = layout_.sizeOptionRects[index].translated(origin);
                 const bool active = sizePreset_ == index;
                 const bool hovered = hoveredSizeOption_.has_value() && *hoveredSizeOption_ == index;
-                ChromeFillRoundedRect(painter, option, ChromeColor(active ? kChromeFormatAccentFill : (hovered ? kChromeButtonFillHover : kChromePanelFill)), 3.0);
-                painter.setPen(ChromeColor(active ? kChromeTextPrimary : kChromeFormatTextMuted));
+                ChromeFillRoundedRect(painter, option, ChromeColor(active ? Chrome().formatAccentFill : (hovered ? Chrome().buttonFillHover : Chrome().panelFill)), 3.0);
+                painter.setPen(ChromeColor(active ? Chrome().textPrimary : Chrome().formatTextMuted));
                 painter.drawText(option.adjusted(8.0, 0.0, -8.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, TextSizePresetLabel(index));
             }
         }
@@ -823,11 +815,11 @@ protected:
             ChromeStrokeRoundedRect(
                 painter,
                 swatch,
-                ChromeColor(index == colorIndex_ ? kChromeSelectionBorder : kChromePanelStroke),
+                ChromeColor(index == colorIndex_ ? Chrome().selectionBorder : Chrome().panelStroke),
                 index == colorIndex_ ? 2.0 : 1.0);
         }
-        ChromeFillRoundedRect(painter, layout_.palettePickerRect.translated(origin), ChromeColor(kChromePalettePicker));
-        ChromeStrokeRoundedRect(painter, layout_.palettePickerRect.translated(origin), ChromeColor(kChromePanelStroke), 1.0);
+        ChromeFillRoundedRect(painter, layout_.palettePickerRect.translated(origin), ChromeColor(Chrome().palettePicker));
+        ChromeStrokeRoundedRect(painter, layout_.palettePickerRect.translated(origin), ChromeColor(Chrome().panelStroke), 1.0);
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -998,7 +990,7 @@ protected:
                 DrawShadow(painter, SliceShadow(step, true), center, sliceDegrees(index),
                     ShadowDrop(static_cast<qreal>(step) / static_cast<qreal>(kShadowLiftSteps)));
             }
-            painter.setPen(QPen(ChromeColor(kWheelSliceEdge), 1.0));
+            painter.setPen(QPen(ChromeColor(Chrome().wheelSliceEdge), 1.0));
             painter.setBrush(FillColor(index));
             painter.drawPath(path);
             const qreal glyphRadius = (ringInner + outer + (qt::PaletteWheelHoverGrow() * lift(index))) * 0.5;
@@ -1015,13 +1007,13 @@ protected:
         QPainterPath disc;
         disc.addEllipse(center, layout.innerRadius, layout.innerRadius);
         DrawShadow(painter, discShadow_, center, 0.0, ShadowDrop(0.0));
-        painter.setPen(QPen(ChromeColor(zoomCentre ? kWheelZoomCenterBorder : kWheelSliceEdge), zoomCentre ? 1.5 : 1.0));
-        painter.setBrush(ChromeColor(zoomCentre ? kWheelZoomCenterFill : kWheelCenterFill));
+        painter.setPen(QPen(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterBorder : Chrome().wheelSliceEdge), zoomCentre ? 1.5 : 1.0));
+        painter.setBrush(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterFill : Chrome().wheelCenterFill));
         painter.drawPath(disc);
         if (zoomToggleEnabled) {
             const int extent = std::max(1, static_cast<int>(std::lround(kPaletteWheelCenterIconHalfDip * 2.0)));
             const QPixmap icon = ChromeIconPixmap(ToolIconName(settings::Tool::Zoom), QSize(extent, extent),
-                ChromeColor(zoomCentre ? kWheelSelectedIconTint : kWheelToolIconTint), dpr);
+                ChromeColor(zoomCentre ? Chrome().wheelSelectedIconTint : Chrome().wheelToolIconTint), dpr);
             if (!icon.isNull()) {
                 painter.drawPixmap(QPointF(center.x() - kPaletteWheelCenterIconHalfDip, center.y() - kPaletteWheelCenterIconHalfDip), icon);
             }
@@ -1306,7 +1298,7 @@ private:
         QPainterPath arc;
         arc.arcMoveTo(circle, -from * kDegrees);
         arc.arcTo(circle, -from * kDegrees, -(to - from) * kDegrees);
-        painter.setPen(QPen(ChromeColor(kWheelSelectionTab), kPaletteWheelTabWidthDip, Qt::SolidLine, Qt::RoundCap));
+        painter.setPen(QPen(ChromeColor(Chrome().accent), kPaletteWheelTabWidthDip, Qt::SolidLine, Qt::RoundCap));
         painter.setBrush(Qt::NoBrush);
         painter.drawPath(arc);
     }
@@ -1321,7 +1313,7 @@ private:
             if (!ZoomPresetValueAt(index, preset)) {
                 return;
             }
-            painter.setPen(ChromeColor(kChromeTextPrimary));
+            painter.setPen(ChromeColor(Chrome().textPrimary));
             painter.setFont(ChromeFont(13));
             const QString label = QString::number(static_cast<int>(std::lround(preset * 100.0))) + QStringLiteral("%");
             painter.drawText(QRectF(glyph.x() - 24.0, glyph.y() - 10.0, 48.0, 20.0), Qt::AlignCenter, label);
@@ -1334,7 +1326,7 @@ private:
         const qreal half = qt::PaletteWheelIconHalfSize() * (1.0 + (kPaletteWheelHoverIconScale * lift));
         const int extent = std::max(1, static_cast<int>(std::lround(half * 2.0)));
         const QPixmap icon = ChromeIconPixmap(ToolIconName(tools_[toolIndex]), QSize(extent, extent),
-            ChromeColor(IsSelectedEntry(index) ? kWheelSelectedIconTint : kWheelToolIconTint), dpr);
+            ChromeColor(IsSelectedEntry(index) ? Chrome().wheelSelectedIconTint : Chrome().wheelToolIconTint), dpr);
         if (!icon.isNull()) {
             painter.drawPixmap(glyph - QPointF(static_cast<qreal>(extent) * 0.5, static_cast<qreal>(extent) * 0.5), icon);
         }
@@ -1437,7 +1429,7 @@ private:
         if (IsColorEntry(index)) {
             return ChromeColor(palette_[index]);
         }
-        return ChromeColor(kWheelUnselectedFill);
+        return ChromeColor(Chrome().wheelUnselectedFill);
     }
 
     ToolbarWidget* owner_ = nullptr;
@@ -2096,7 +2088,7 @@ void ToolbarWidget::PaintBand(QPainter& painter) {
 
     const qreal toolbarHeight = qt::ToolbarHeight(maximized_);
     const QRectF toolbarRect(0.0, 0.0, static_cast<qreal>(width()), toolbarHeight);
-    painter.fillRect(toolbarRect, ChromeColor(kChromeToolbarBackground));
+    painter.fillRect(toolbarRect, ChromeColor(Chrome().toolbarBackground));
     // App::PaintToolbar clips the surface to ToolbarVisibleClipHeight
     // (App.cpp:6487, 2354-2357): the last two logical pixels of the band show
     // the window background, and the canvas starts at the full band height.
@@ -2104,20 +2096,20 @@ void ToolbarWidget::PaintBand(QPainter& painter) {
     if (toolbarHeight > kToolbarEdgeGuard) {
         painter.fillRect(
             QRectF(0.0, toolbarHeight - kToolbarEdgeGuard, static_cast<qreal>(width()), kToolbarEdgeGuard),
-            ChromeColor(kChromeWindowBackground));
+            ChromeColor(Chrome().windowBackground));
     }
     const qt::ToolbarLayout layout = ComputeLayout();
     const qt::ToolbarTitleLayout titleLayout = ComputeTitleLayout();
 
     auto paintIconButton = [&](const QRectF& rect, settings::Tool tool, bool selected, bool enabled = true) {
-        const QColor tint = !enabled ? ChromeColor(kChromeIconDisabled)
-            : (selected ? ChromeColor(kChromeIconSelected) : ChromeColor(kChromeTextPrimary));
+        const QColor tint = !enabled ? ChromeColor(Chrome().iconDisabled)
+            : (selected ? ChromeColor(Chrome().iconSelected) : ChromeColor(Chrome().textPrimary));
         PaintIconOrFallback(painter, rect, ToolIconName(tool), ToolFallbackLabel(tool), tint, 15);
     };
 
     auto paintHover = [&](const QRectF& rect, ToolbarControl control) {
         if (hovered_ == control && rect.isValid()) {
-            ChromeFillRoundedRect(painter, rect.adjusted(1.0, 1.0, -1.0, -1.0), ChromeColor(kChromeButtonFillHover), 4.0);
+            ChromeFillRoundedRect(painter, rect.adjusted(1.0, 1.0, -1.0, -1.0), ChromeColor(Chrome().buttonFillHover), 4.0);
         }
     };
 
@@ -2141,12 +2133,12 @@ void ToolbarWidget::PaintBand(QPainter& painter) {
     if (layout.undoRect.isValid()) {
         paintHover(layout.undoRect, ToolbarControl::Undo);
         PaintIconOrFallback(painter, layout.undoRect, QStringLiteral("undo.svg"), QStringLiteral("Undo"),
-            canUndo_ ? ChromeColor(kChromeTextPrimary) : ChromeColor(kChromeIconDisabled), 15);
+            canUndo_ ? ChromeColor(Chrome().textPrimary) : ChromeColor(Chrome().iconDisabled), 15);
     }
     if (layout.redoRect.isValid()) {
         paintHover(layout.redoRect, ToolbarControl::Redo);
         PaintIconOrFallback(painter, layout.redoRect, QStringLiteral("redo.svg"), QStringLiteral("Redo"),
-            canRedo_ ? ChromeColor(kChromeTextPrimary) : ChromeColor(kChromeIconDisabled), 15);
+            canRedo_ ? ChromeColor(Chrome().textPrimary) : ChromeColor(Chrome().iconDisabled), 15);
     }
 
     const struct {
@@ -2171,47 +2163,47 @@ void ToolbarWidget::PaintBand(QPainter& painter) {
                 button.rect.top() + kWheelBadgeTopDip,
                 static_cast<qreal>(kWheelBadgeSizeDip),
                 static_cast<qreal>(kWheelBadgeSizeDip));
-            ChromeFillRoundedRect(painter, badge, ChromeColor(kChromeWheelBadge), 1.0);
+            ChromeFillRoundedRect(painter, badge, ChromeColor(Chrome().selectionBorder), 1.0);
         }
     }
 
     if (titleLayout.fileTitleRect.isValid()) {
         painter.setFont(ChromeFont(15));
-        painter.setPen(hovered_ == ToolbarControl::TitleMenu ? ChromeColor(kChromeAccent) : ChromeColor(kChromeTextMuted));
+        painter.setPen(hovered_ == ToolbarControl::TitleMenu ? ChromeColor(Chrome().accent) : ChromeColor(Chrome().textMuted));
         painter.drawText(titleLayout.titleTextRect, Qt::AlignLeft | Qt::AlignVCenter, QFontMetricsF(ChromeFont(15)).elidedText(title_, Qt::ElideRight, titleLayout.titleTextRect.width()));
     }
 
     if (titleLayout.fileTitleRect.isValid() && titleLayout.zoomRect.isValid()) {
-        painter.setPen(QPen(ChromeColor(kChromePanelBorder), 1.0));
+        painter.setPen(QPen(ChromeColor(Chrome().panelBorder), 1.0));
         painter.drawLine(QPointF(titleLayout.dividerX, titleLayout.fileTitleRect.top() + 11.0), QPointF(titleLayout.dividerX, titleLayout.fileTitleRect.bottom() - 11.0));
     }
 
     if (titleLayout.zoomRect.isValid()) {
         painter.setFont(ChromeFont(15));
         if (hovered_ == ToolbarControl::Zoom) {
-            ChromeFillRoundedRect(painter, titleLayout.zoomRect.adjusted(1.0, 1.0, -1.0, -1.0), ChromeColor(kChromeButtonFillHover), 4.0);
+            ChromeFillRoundedRect(painter, titleLayout.zoomRect.adjusted(1.0, 1.0, -1.0, -1.0), ChromeColor(Chrome().buttonFillHover), 4.0);
         }
         if (zoomEdit_.active) {
             const QRectF entry = titleLayout.zoomRect.adjusted(0.0, 7.0, 0.0, -7.0);
-            ChromeStrokeRoundedRect(painter, entry, ChromeColor(kChromeAccent), 1.0, 4.0);
-            painter.setPen(ChromeColor(kChromeSelectionBorder));
+            ChromeStrokeRoundedRect(painter, entry, ChromeColor(Chrome().accent), 1.0, 4.0);
+            painter.setPen(ChromeColor(Chrome().selectionBorder));
             const QRectF textRect = entry.adjusted(6.0, 0.0, -6.0, 0.0);
             painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, zoomEdit_.text);
             const qreal advance = QFontMetricsF(ChromeFont(15)).horizontalAdvance(zoomEdit_.text);
             const qreal caretX = std::min(textRect.right() - 1.0, textRect.left() + advance + 1.0);
             painter.drawLine(QPointF(caretX, entry.top() + 4.0), QPointF(caretX, entry.bottom() - 4.0));
         } else {
-            painter.setPen(ChromeColor(kChromeTextMuted));
+            painter.setPen(ChromeColor(Chrome().textMuted));
             painter.drawText(titleLayout.zoomTextRect, Qt::AlignLeft | Qt::AlignVCenter, zoomLabel_);
         }
     }
 
     ChromeFillRoundedRect(painter, layout.currentColorRect, ChromeColor(settings_.palette.empty() ? 0xFFFFFFFFU : settings_.palette[settings_.colorIndex % settings_.palette.size()]), 4.0);
     ChromeStrokeRoundedRect(painter, layout.currentColorRect,
-        ChromeColor(PaletteMenuVisible() ? kChromeSelectionBorder : kChromePanelBorder),
+        ChromeColor(PaletteMenuVisible() ? Chrome().selectionBorder : Chrome().panelBorder),
         PaletteMenuVisible() ? 2.0 : 1.0, 4.0);
     if (hovered_ == ToolbarControl::CurrentColor) {
-        ChromeStrokeRoundedRect(painter, layout.currentColorRect.adjusted(-1.0, -1.0, 1.0, 1.0), ChromeColor(kChromeSelectionBorder), 1.0, 4.0);
+        ChromeStrokeRoundedRect(painter, layout.currentColorRect.adjusted(-1.0, -1.0, 1.0, 1.0), ChromeColor(Chrome().selectionBorder), 1.0, 4.0);
     }
     painter.setBrush(Qt::NoBrush);
 }

@@ -36,8 +36,30 @@ inline constexpr std::array<std::uint32_t, 10> kDefaultPageColors {
     0xFF090D12U,
 };
 
-// Reference App::PaintCanvas canvas backdrop: RGB(22, 26, 33).
-inline constexpr std::uint32_t kDefaultCanvasColor = 0xFF161A21U;
+// The application chrome's colour theme.  Dark is a monochrome dark grey,
+// Oled is pure black, Light is a light grey; all share the selection purple
+// as their accent.
+enum class Theme {
+    Dark,
+    Oled,
+    Light,
+};
+
+// The canvas backdrop that goes with each theme: picking a theme resets
+// canvasColor and acrylicTintColor to it.
+[[nodiscard]] constexpr std::uint32_t ThemeCanvasColor(Theme theme) {
+    switch (theme) {
+    case Theme::Oled:
+        return 0xFF000000U;
+    case Theme::Light:
+        return 0xFFE4E4E4U;
+    case Theme::Dark:
+        break;
+    }
+    return 0xFF1C1C1CU;
+}
+
+inline constexpr std::uint32_t kDefaultCanvasColor = ThemeCanvasColor(Theme::Dark);
 
 // Dark pages defaults: the lightest dark page preset and a soft light ink.
 inline constexpr std::uint32_t kDefaultDarkPaperColor = 0xFF1C2430U;
@@ -127,6 +149,7 @@ struct Settings {
     std::array<float, kTextSizePresetCount> textSizePresets { 16.0f, 24.0f, 36.0f };
     DrawCursorKind drawCursorKind = DrawCursorKind::Dot;
     float drawCursorSize = 8.0f;
+    Theme theme = Theme::Dark;
     CanvasBackdrop canvasBackdrop = CanvasBackdrop::Solid;
     // Opaque RGB (alpha is always 0xFF).  The tint opacity runs 0..1; 0 shows
     // the system acrylic material untouched.

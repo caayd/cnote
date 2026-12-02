@@ -122,6 +122,10 @@ decorations, so the band there never draws the in-client window buttons.
 
 Shortcuts are editable in the settings window.
 
+Settings > View > Theme colors the toolbar, sidebar, popups and menus: Dark (a neutral dark grey, the default),
+OLED (pure black) or Light. All three use the selection purple as their accent. Picking a theme also resets the
+canvas Color and Tint Color to the theme's.
+
 Settings > View > Background sets what shows around the pages: Solid (the default), Transparent (the desktop
 behind the window) or Acrylic (a blur of what is behind the window). Transparent needs Windows; Acrylic needs
 Windows 11 22H2 or later, and Windows shows it only while the window is active.

@@ -1566,7 +1566,7 @@ int main(int argc, char** argv) {
             int count = 0;
             for (int y = pageDevice.top(); y <= pageDevice.bottom(); ++y) {
                 for (int x = pageDevice.left(); x <= pageDevice.right(); ++x) {
-                    count += (frame.pixel(x, y) & 0xFFFFFFU) == 0x161A21U ? 1 : 0;
+                    count += (frame.pixel(x, y) & 0xFFFFFFU) == (cnote::settings::kDefaultCanvasColor & 0xFFFFFFU) ? 1 : 0;
                 }
             }
             return count;

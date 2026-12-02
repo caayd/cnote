@@ -39,6 +39,7 @@
 #include "settings/KeyBindingQt.h"
 #include "shell/AppManager.h"
 #include "text/TextEditingQt.h"
+#include "ui/ChromeStyleQt.h"
 #include "ui/CanvasWidget.h"
 #include "ui/LayoutQt.h"
 #include "ui/NewPageDialogQt.h"
@@ -348,6 +349,19 @@ bool SyncDarkPagesSettings(settings::Settings& to, const settings::Settings& fro
     to.darkPaperColor = from.darkPaperColor;
     to.darkInkColor = from.darkInkColor;
     to.darkPaletteName = from.darkPaletteName;
+    return true;
+}
+
+// The theme is app-wide (one chrome palette per process): copies `from`'s
+// theme into `to`, with the canvas colours that picking it reset.  Returns
+// whether anything changed.
+bool SyncThemeSettings(settings::Settings& to, const settings::Settings& from) {
+    if (to.theme == from.theme) {
+        return false;
+    }
+    to.theme = from.theme;
+    to.canvasColor = from.canvasColor;
+    to.acrylicTintColor = from.acrylicTintColor;
     return true;
 }
 
@@ -967,6 +981,21 @@ void QtMainWindow::ApplySettingsToShell() {
     if (sidebar_ != nullptr) {
         sidebar_->SetMaximized(IsWindowMaximized());
     }
+    if (appliedTheme_ != settings_.theme) {
+        appliedTheme_ = settings_.theme;
+        ui::SetChromeTheme(settings_.theme);
+        if (toolbar_ != nullptr) {
+            toolbar_->update();
+        }
+        if (sidebar_ != nullptr) {
+            sidebar_->update();
+        }
+        canvas_->update();
+        // The acrylic material follows the window's light/dark mode.
+        if (settings_.canvasBackdrop == settings::CanvasBackdrop::Acrylic) {
+            appliedBackdrop_.reset();
+        }
+    }
     if (appliedBackdrop_ != settings_.canvasBackdrop) {
         appliedBackdrop_ = settings_.canvasBackdrop;
         effectiveBackdrop_ = ui::ApplyWindowBackdrop(*this, settings_.canvasBackdrop);
@@ -1367,6 +1396,10 @@ void QtMainWindow::ToggleSettingsDialog() {
                     dialogChanged = true;
                 }
                 if (SyncDarkPagesSettings(window->settings_, settings_)) {
+                    shellChanged = true;
+                    dialogChanged = true;
+                }
+                if (SyncThemeSettings(window->settings_, settings_)) {
                     shellChanged = true;
                     dialogChanged = true;
                 }

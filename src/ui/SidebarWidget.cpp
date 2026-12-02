@@ -785,7 +785,7 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const QRect hostRect(rect());
-    painter.fillRect(hostRect, ChromeColor(kChromeSidebarBackground));
+    painter.fillRect(hostRect, ChromeColor(Chrome().sidebarBackground));
 
     const qt::SidebarHeaderLayout headerLayout = HeaderLayout();
     const qt::SidebarMetrics metrics = Metrics();
@@ -821,7 +821,7 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
         painter.setOpacity(dragged ? 0.4 : 1.0);
 
         if (selected) {
-            painter.fillRect(item, ChromeColor(kChromeSidebarSelected));
+            painter.fillRect(item, ChromeColor(Chrome().sidebarSelected));
         }
 
         painter.fillRect(thumbRect,
@@ -848,11 +848,11 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
         }
 
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(ChromeColor(selected ? kChromeAccent : kChromeThumbBorder), selected ? 2.0 : 1.0));
+        painter.setPen(QPen(ChromeColor(selected ? Chrome().accent : Chrome().thumbBorder), selected ? 2.0 : 1.0));
         painter.drawRect(thumbRect.adjusted(0, 0, -1, -1));
 
         painter.setFont(ChromeFont(14));
-        painter.setPen(ChromeColor(selected ? kChromeSidebarLabelSelected : kChromeSidebarLabel));
+        painter.setPen(ChromeColor(selected ? Chrome().sidebarLabelSelected : Chrome().sidebarLabel));
         painter.drawText(labelRect, Qt::AlignCenter, QString::number(pageIndex + 1U));
     }
     painter.setOpacity(1.0);
@@ -860,7 +860,7 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
         if (const std::optional<int> y = DropIndicatorY(*slot); y.has_value()) {
             const int itemWidth = ItemWidth();
             const qreal left = static_cast<qreal>(((rect().left() + rect().right()) - itemWidth) / 2);
-            painter.setPen(QPen(ChromeColor(kChromeAccent), kDropIndicatorThickness, Qt::SolidLine, Qt::RoundCap));
+            painter.setPen(QPen(ChromeColor(Chrome().accent), kDropIndicatorThickness, Qt::SolidLine, Qt::RoundCap));
             painter.drawLine(QPointF(left, *y), QPointF(left + itemWidth - 1, *y));
         }
     }
@@ -868,8 +868,8 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
 
     // Bottom header band (App.cpp:7085-7108).
     const QRect bottomBar(hostRect.left(), static_cast<int>(headerLayout.contentRect.bottom()), hostRect.width(), hostRect.bottom() + 1 - static_cast<int>(headerLayout.contentRect.bottom()));
-    painter.fillRect(bottomBar, ChromeColor(kChromeSidebarBottomBar));
-    painter.setPen(QPen(ChromeColor(kChromeSidebarDivider), 1.0));
+    painter.fillRect(bottomBar, ChromeColor(Chrome().sidebarBottomBar));
+    painter.setPen(QPen(ChromeColor(Chrome().sidebarDivider), 1.0));
     painter.drawLine(bottomBar.topLeft(), bottomBar.topRight());
 
     const QRect addPage = headerLayout.addPageRect.toAlignedRect();
@@ -890,24 +890,24 @@ void SidebarWidget::paintEvent(QPaintEvent* event) {
             painter.drawText(iconRect, Qt::AlignCenter, fallback);
         }
     };
-    paintHeaderIcon(addPage, QStringLiteral("new-page.svg"), QStringLiteral("+"), ChromeColor(kChromeAccent));
-    paintHeaderIcon(newPageSettings, QStringLiteral("settings.svg"), QStringLiteral("..."), ChromeColor(kChromeTextPrimary));
+    paintHeaderIcon(addPage, QStringLiteral("new-page.svg"), QStringLiteral("+"), ChromeColor(Chrome().accent));
+    paintHeaderIcon(newPageSettings, QStringLiteral("settings.svg"), QStringLiteral("..."), ChromeColor(Chrome().textPrimary));
 
     painter.setFont(ChromeFont(14));
     const QString label = PageIndicatorLabel();
     if (pageJump_.active) {
         const QRect entry = pageLabel.adjusted(0, 5, 0, -5);
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(ChromeColor(kChromeAccent), 1.0));
+        painter.setPen(QPen(ChromeColor(Chrome().accent), 1.0));
         painter.drawRect(entry.adjusted(0, 0, -1, -1));
         const QRect textRect = entry.adjusted(6, 0, -6, 0);
-        painter.setPen(ChromeColor(kChromeSelectionBorder));
+        painter.setPen(ChromeColor(Chrome().selectionBorder));
         painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, label);
         const qreal advance = QFontMetricsF(ChromeFont(14)).horizontalAdvance(label);
         const qreal caretX = std::min(static_cast<qreal>(textRect.right() - 1), static_cast<qreal>(textRect.left()) + advance + 1.0);
         painter.drawLine(QPointF(caretX, entry.top() + 4.0), QPointF(caretX, entry.bottom() - 4.0));
     } else {
-        painter.setPen(ChromeColor(kChromeTextMuted));
+        painter.setPen(ChromeColor(Chrome().textMuted));
         painter.drawText(pageLabel.adjusted(2, 0, -2, 0), Qt::AlignCenter, label);
     }
     RequestThumbnailRenders();
