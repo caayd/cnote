@@ -1111,6 +1111,42 @@ void TestQuickSizeEditCommits() {
     Check(commits == 1, "hiding after a committed edit does not commit again");
 }
 
+// The eraser erases a disc, so its preview above the popup is the eraser
+// cursor's white disc: the centre is white, the corners of its bounding
+// square are not.
+void TestQuickSizeEraserPreviewIsRound() {
+    QWidget host;
+    host.resize(1000, 700);
+    cnote::ui::ToolbarWidget* toolbar = new cnote::ui::ToolbarWidget(&host);
+    toolbar->SetSettings(BuildSettings());
+    toolbar->resize(1000, 34);
+    host.show();
+    QApplication::processEvents();
+
+    const QPointF anchor(500.0, 400.0);
+    toolbar->ShowQuickSizePopup(cnote::settings::Tool::Erase, anchor);
+    QWidget* popup = host.findChild<QWidget*>(QStringLiteral("cnoteQuickSizePopup"));
+    Check(popup != nullptr, "eraser preview: popup widget exists");
+    if (popup == nullptr) {
+        return;
+    }
+    const qreal diameter = 7.0 * 4.0 * 2.0;  // max(3.5, eraseBrushSize * 4) * 2
+    const qt::QuickSizePopupLayout layout = qt::BuildQuickSizePopupLayout(
+        toolbar->HostCanvasRect(), anchor, std::ceil(diameter) + 2.0);
+    const QPointF center = layout.previewRect.center() - QPointF(popup->geometry().topLeft());
+    const QImage painted = popup->grab().toImage();
+    const auto pixel = [&painted](const QPointF& point) {
+        return painted.pixelColor((point * painted.devicePixelRatio()).toPoint());
+    };
+    const qreal reach = (diameter * 0.5) - 2.0;
+    Check(pixel(center) == QColor(Qt::white), "eraser preview: the disc is white");
+    Check(pixel(center + QPointF(reach, reach)) != QColor(Qt::white)
+            && pixel(center - QPointF(reach, reach)) != QColor(Qt::white),
+        "eraser preview: the bounding square's corners stay outside the disc");
+    Check(pixel(center + QPointF(reach, 0.0)) == QColor(Qt::white), "eraser preview: the disc reaches its radius");
+    toolbar->HideQuickSizePopup();
+}
+
 void TestInlineEditFocusLoss() {
     QWidget host;
     host.resize(1200, 800);
@@ -2387,6 +2423,7 @@ int main(int argc, char** argv) {
     TestOverlayExclusivity();
     TestQuickSizeHideClearsDrag();
     TestQuickSizeEditCommits();
+    TestQuickSizeEraserPreviewIsRound();
     TestInlineEditFocusLoss();
     TestSidebarListAndNavigation();
     TestSidebarWheelIsolation();

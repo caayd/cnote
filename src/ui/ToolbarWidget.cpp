@@ -37,7 +37,15 @@ namespace qt = cnote::appui::qt;
 
 constexpr qreal kWheelPi = 3.14159265358979323846;
 constexpr qreal kQuickSizePreviewMinDip = 4.0;   // App.cpp:163
-constexpr qreal kQuickSizeThumbHalfDip = 6.0;    // App.cpp:164
+constexpr qreal kQuickSizeThumbRadiusDip = 8.0;  // = the track inset, qt::ToolbarBrushTrackRect
+constexpr qreal kQuickSizePresetDotRadiusDip = 2.5;
+// A pen preview smaller than this gets a dashed ring of this diameter, so a
+// one-pixel dot can still be found above the popup.
+constexpr qreal kQuickSizeFindRingDip = 16.0;
+// The sample well shows the size scaled into this range, whatever the zoom.
+constexpr qreal kQuickSizeSampleMinDip = 6.0;
+constexpr qreal kQuickSizeSampleMaxDip = 22.0;
+constexpr qreal kQuickSizeEraserSampleMinDip = 8.0;
 constexpr qreal kEraserMinRadiusPixels = 3.5f;   // App.cpp:168
 constexpr qreal kEraserOutlinePixels = 0.75f;    // App.cpp:169
 constexpr int kWheelBadgeInsetRightDip = 3;      // App.cpp:173
@@ -248,6 +256,22 @@ float SnapQuickSizeValue(float size, float sliderMax, const std::vector<float>& 
 std::uint64_t g_toolbarLayoutBuildCount = 0;
 std::uint64_t g_toolbarHitTestCount = 0;
 
+// Soft drop shadow (palette wheel, quick-size popup): stacked translucent
+// round-joined strokes, so alpha builds up toward the shape's edge.  `lift`
+// deepens it (and, through ShadowDrop, lowers it).
+constexpr int kShadowLayers = 5;
+qreal ShadowDrop(qreal lift) { return 2.0 + (3.0 * lift); }
+qreal ShadowSpread(qreal lift) { return static_cast<qreal>(kShadowLayers) * (1.5 + lift); }
+void StrokeShadow(QPainter& painter, const QPainterPath& path, qreal lift) {
+    painter.setBrush(Qt::NoBrush);
+    const int alpha = static_cast<int>(std::lround(lift > 0.0 ? 9.0 * lift : 5.0));
+    for (int layer = kShadowLayers; layer >= 1; --layer) {
+        const qreal spread = static_cast<qreal>(layer) * (1.5 + lift);
+        painter.setPen(QPen(QColor(0, 0, 0, alpha), spread * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+    }
+}
+
 }  // namespace
 
 std::uint64_t ToolbarLayoutBuildCount() noexcept {
@@ -321,6 +345,7 @@ public:
         CommitPendingDrag();
         editing_ = false;
         editText_.clear();
+        ClearHover();
         update();
     }
 
@@ -328,64 +353,25 @@ protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const ChromePalette& chrome = Chrome();
         const QPointF origin = -QPointF(bounds_.topLeft());
 
+        // One pill-shaped card on a soft drop shadow (the palette wheel's).
         const QRectF panel = layout_.panelRect.translated(origin);
-        const QRectF preview = layout_.previewRect.translated(origin);
-        ChromePanel(painter, QRectF(panel).adjusted(-3.0, -3.0, 3.0, 3.0));
-        ChromePanel(painter, panel);
+        const qreal radius = panel.height() * 0.5;
+        QPainterPath pill;
+        pill.addRoundedRect(panel, radius, radius);
+        painter.save();
+        painter.translate(0.0, ShadowDrop(0.0));
+        StrokeShadow(painter, pill, 0.0);
+        painter.restore();
+        ChromeFillRoundedRect(painter, panel, ChromeColor(chrome.panelFill), radius);
+        ChromeStrokeRoundedRect(painter, panel.adjusted(0.5, 0.5, -0.5, -0.5), ChromeColor(chrome.panelStroke), 1.0, radius);
 
-        const QColor previewFill = tool_ == settings::Tool::Erase ? QColor(Qt::white) : ChromeColor(strokeColor_);
-        const qreal diameter = PreviewDiameter(tool_, brushSize_, owner_->PageScale());
-        const QPointF previewCenter = preview.center();
-        painter.setBrush(previewFill);
-        if (tool_ == settings::Tool::Erase) {
-            painter.setPen(QPen(QColor(0, 0, 0), std::max(0.5, kEraserOutlinePixels)));
-            painter.drawRect(QRectF(previewCenter.x() - diameter * 0.5, previewCenter.y() - diameter * 0.5, diameter, diameter));
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.drawEllipse(previewCenter, diameter * 0.5, diameter * 0.5);
-        }
-
-        const QRectF slider = layout_.sliderRect.translated(origin);
-        const QRectF track = qt::ToolbarBrushTrackRect(layout_.sliderRect).translated(origin);
-        ChromeFillRoundedRect(painter, track, ChromeColor(Chrome().sliderTrack), 3.0);
-        const qreal thumbX = qt::ToolbarBrushThumbCenterX(layout_.sliderRect, brushSize_, sliderMax_) + origin.x();
-        QRectF fill = track;
-        fill.setRight(std::max(track.left() + 1.0, thumbX + 1.0));
-        ChromeFillRoundedRect(painter, fill, ChromeColor(Chrome().accent), 3.0);
-
-        if (!presets_.empty()) {
-            painter.setPen(QPen(ChromeColor(Chrome().sliderTick), 1.0));
-            for (const float preset : presets_) {
-                if (preset > sliderMax_) {
-                    continue;
-                }
-                const qreal tickX = qt::ToolbarBrushThumbCenterX(layout_.sliderRect, preset, sliderMax_) + origin.x();
-                painter.drawLine(QPointF(tickX, track.top() - 2.0), QPointF(tickX, track.bottom() + 2.0));
-            }
-        }
-
-        const qreal half = kQuickSizeThumbHalfDip;
-        const QRectF thumb(thumbX - half, slider.center().y() - half, half * 2.0 + 1.0, half * 2.0 + 1.0);
-        ChromeFillRoundedRect(painter, thumb, ChromeColor(Chrome().sliderThumb), 3.0);
-        ChromeStrokeRoundedRect(painter, thumb, dragging_ ? ChromeColor(Chrome().sliderThumbActiveBorder) : ChromeColor(Chrome().sliderThumbBorder), 1.0, 3.0);
-
-        const QRectF valueRect = layout_.valueRect.translated(origin);
-        painter.setFont(ChromeFont(13));
-        if (editing_) {
-            ChromeStrokeRoundedRect(painter, valueRect, ChromeColor(Chrome().accent), 1.0, 3.0);
-            const QRectF textRect = valueRect.adjusted(5.0, 0.0, -5.0, 0.0);
-            painter.setPen(ChromeColor(Chrome().selectionBorder));
-            painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, editText_);
-            const qreal advance = QFontMetricsF(ChromeFont(13)).horizontalAdvance(editText_);
-            const qreal caretX = std::min(textRect.right() - 1.0, textRect.left() + advance + 1.0);
-            painter.drawLine(QPointF(caretX, valueRect.top() + 6.0), QPointF(caretX, valueRect.bottom() - 6.0));
-        } else {
-            painter.setPen(ChromeColor(Chrome().textPrimary));
-            painter.drawText(valueRect, Qt::AlignLeft | Qt::AlignVCenter, FormatBrushSizeValue(brushSize_));
-        }
+        PaintPreview(painter, layout_.previewRect.translated(origin));
+        PaintSample(painter, layout_.sampleRect.translated(origin));
+        PaintSlider(painter, origin);
+        PaintValueChip(painter, layout_.valueRect.translated(origin));
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -416,7 +402,14 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override {
         if (dragging_) {
             UpdateFromPointer(event->position().x());
+            return;
         }
+        UpdateHover(event->position());
+    }
+
+    void leaveEvent(QEvent* event) override {
+        ClearHover();
+        QWidget::leaveEvent(event);
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
@@ -483,16 +476,147 @@ protected:
 private:
     friend class ToolbarWidget;
 
-    void UpdateFromPointer(qreal localX) {
-        // localX is popup-local; the layout rects are host coordinates, so the
-        // track is translated like paintEvent does before comparing.
-        const QRectF track = qt::ToolbarBrushTrackRect(layout_.sliderRect).translated(-QPointF(bounds_.topLeft()));
-        if (track.right() <= track.left()) {
+    // The preview floating above the panel, at the size the tool draws on
+    // screen: the pen's dot in its colour, or the eraser cursor itself
+    // (CanvasWidget::BuildEraserCursor: a white disc with a thin black edge).
+    void PaintPreview(QPainter& painter, const QRectF& preview) const {
+        const qreal diameter = PreviewDiameter(tool_, brushSize_, owner_->PageScale());
+        const QPointF center = preview.center();
+        if (tool_ == settings::Tool::Erase) {
+            const qreal penWidth = std::max(0.5, kEraserOutlinePixels);
+            const qreal outline = (diameter - penWidth) * 0.5;
+            painter.setBrush(Qt::white);
+            painter.setPen(QPen(Qt::black, penWidth));
+            painter.drawEllipse(center, outline, outline);
             return;
         }
-        const qreal clampedX = std::clamp(localX, track.left(), track.right() - 1.0);
-        const qreal width = std::max(1.0, track.right() - track.left() - 1.0);
-        const qreal normalized = (clampedX - track.left()) / width;
+        if (diameter < kQuickSizeFindRingDip * 0.75) {
+            QPen ring(ChromeColor(Chrome().textMuted), 1.0);
+            ring.setDashPattern({ 2.0, 2.0 });
+            painter.setPen(ring);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(center, kQuickSizeFindRingDip * 0.5, kQuickSizeFindRingDip * 0.5);
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ChromeColor(strokeColor_));
+        painter.drawEllipse(center, diameter * 0.5, diameter * 0.5);
+    }
+
+    // The tool sample in its round well, the size scaled into the well so
+    // even the smallest one shows.  Pen ink too close to the theme's well
+    // shade (black ink on dark chrome) sits on a well of the opposite shade.
+    void PaintSample(QPainter& painter, const QRectF& well) const {
+        const qreal span = std::max(0.001f, sliderMax_ - kMinBrushSize);
+        const qreal fraction = std::clamp(static_cast<qreal>(brushSize_ - kMinBrushSize) / span, 0.0, 1.0);
+        const qreal diameter = kQuickSizeSampleMinDip + (fraction * (kQuickSizeSampleMaxDip - kQuickSizeSampleMinDip));
+        const QPointF center = well.center();
+        QColor wellFill = ChromeColor(Chrome().formatButtonFill);
+        const QColor ink = tool_ == settings::Tool::Erase ? QColor(Qt::white) : ChromeColor(strokeColor_);
+        if (tool_ != settings::Tool::Erase && std::abs(ink.lightnessF() - wellFill.lightnessF()) < 0.25) {
+            wellFill = ChromeColor(ink.lightnessF() > 0.5 ? 0xFF1F1F1FU : 0xFFF5F5F5U);
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(wellFill);
+        painter.drawEllipse(well);
+
+        painter.setBrush(ink);
+        if (tool_ == settings::Tool::Erase) {
+            // The eraser cursor's white disc and thin black edge.
+            const qreal eraser = std::max(diameter, kQuickSizeEraserSampleMinDip);
+            painter.setPen(QPen(Qt::black, 1.0));
+            painter.drawEllipse(center, (eraser - 1.0) * 0.5, (eraser - 1.0) * 0.5);
+            return;
+        }
+        painter.drawEllipse(center, diameter * 0.5, diameter * 0.5);
+    }
+
+    // A thin rounded track filled with the accent up to a round thumb; preset
+    // sizes are dots on the track, accent once the value has passed them.
+    void PaintSlider(QPainter& painter, const QPointF& origin) const {
+        const ChromePalette& chrome = Chrome();
+        const QRectF track = qt::ToolbarBrushTrackRect(layout_.sliderRect).translated(origin);
+        const qreal trackRadius = track.height() * 0.5;
+        ChromeFillRoundedRect(painter, track, ChromeColor(chrome.sliderTrack), trackRadius);
+        const qreal thumbX = qt::ToolbarBrushThumbCenterX(layout_.sliderRect, brushSize_, sliderMax_) + origin.x();
+        QRectF fill = track;
+        fill.setRight(std::max(track.left() + track.height(), thumbX));
+        ChromeFillRoundedRect(painter, fill, ChromeColor(chrome.accent), trackRadius);
+
+        const qreal centerY = track.center().y();
+        painter.setPen(Qt::NoPen);
+        for (const float preset : presets_) {
+            if (preset > sliderMax_) {
+                continue;
+            }
+            const qreal dotX = qt::ToolbarBrushThumbCenterX(layout_.sliderRect, preset, sliderMax_) + origin.x();
+            painter.setBrush(ChromeColor(preset <= brushSize_ ? chrome.accent : chrome.textMuted));
+            painter.drawEllipse(QPointF(dotX, centerY), kQuickSizePresetDotRadiusDip, kQuickSizePresetDotRadiusDip);
+        }
+
+        const qreal ring = dragging_ || hoverSlider_ ? 3.0 : 2.0;
+        const qreal thumbRadius = kQuickSizeThumbRadiusDip - (ring * 0.5);
+        painter.setBrush(ChromeColor(chrome.sliderThumb));
+        painter.setPen(QPen(ChromeColor(chrome.accent), ring));
+        painter.drawEllipse(QPointF(thumbX, centerY), thumbRadius, thumbRadius);
+    }
+
+    // The value as a rounded chip; clicking it edits the number in place.
+    void PaintValueChip(QPainter& painter, const QRectF& chip) const {
+        const ChromePalette& chrome = Chrome();
+        const qreal radius = chip.height() * 0.5;
+        ChromeFillRoundedRect(painter, chip,
+            ChromeColor(hoverValue_ && !editing_ ? chrome.buttonFillHover : chrome.formatButtonFill), radius);
+        painter.setFont(ChromeFont(13));
+        painter.setPen(ChromeColor(chrome.textPrimary));
+        if (!editing_) {
+            painter.drawText(chip, Qt::AlignCenter, FormatBrushSizeValue(brushSize_));
+            return;
+        }
+        ChromeStrokeRoundedRect(painter, chip.adjusted(0.5, 0.5, -0.5, -0.5), ChromeColor(chrome.accent), 1.0, radius);
+        painter.setPen(ChromeColor(chrome.textPrimary));
+        const QRectF textRect = chip.adjusted(10.0, 0.0, -10.0, 0.0);
+        painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, editText_);
+        const qreal advance = QFontMetricsF(ChromeFont(13)).horizontalAdvance(editText_);
+        const qreal caretX = std::min(textRect.right() - 1.0, textRect.left() + advance + 1.0);
+        painter.drawLine(QPointF(caretX, chip.top() + 6.0), QPointF(caretX, chip.bottom() - 6.0));
+    }
+
+    void UpdateHover(const QPointF& local) {
+        const QPointF origin = -QPointF(bounds_.topLeft());
+        const bool slider = ContainsPoint(layout_.sliderRect.translated(origin), local);
+        const bool value = ContainsPoint(layout_.valueRect.translated(origin), local);
+        if (slider == hoverSlider_ && value == hoverValue_) {
+            return;
+        }
+        hoverSlider_ = slider;
+        hoverValue_ = value;
+        if (value) {
+            setCursor(Qt::IBeamCursor);
+        } else {
+            unsetCursor();
+        }
+        update();
+    }
+
+    void ClearHover() {
+        if (!hoverSlider_ && !hoverValue_) {
+            return;
+        }
+        hoverSlider_ = false;
+        hoverValue_ = false;
+        unsetCursor();
+        update();
+    }
+
+    void UpdateFromPointer(qreal localX) {
+        // localX is popup-local; the layout rects are host coordinates, so the
+        // track is translated like paintEvent does before comparing.  The
+        // pointer maps onto the track exactly as the thumb is placed on it.
+        const QRectF track = qt::ToolbarBrushTrackRect(layout_.sliderRect).translated(-QPointF(bounds_.topLeft()));
+        if (track.width() <= 0.0) {
+            return;
+        }
+        const qreal normalized = (std::clamp(localX, track.left(), track.right()) - track.left()) / track.width();
         const float size = kMinBrushSize + static_cast<float>(normalized) * (sliderMax_ - kMinBrushSize);
         brushSize_ = SnapQuickSizeValue(size, sliderMax_, presets_);
         editText_ = FormatBrushSizeValue(brushSize_);
@@ -527,6 +651,8 @@ private:
     std::uint32_t strokeColor_ = 0xFF1F2937U;
     bool dragging_ = false;
     bool editing_ = false;
+    bool hoverSlider_ = false;
+    bool hoverValue_ = false;
     QString editText_ {};
 };
 
@@ -1192,23 +1318,7 @@ private:
             AngleAt(static_cast<qreal>(index + 1U) / static_cast<qreal>(entries)));
     }
 
-    // Soft drop shadow: stacked translucent round-joined strokes, so alpha
-    // builds up toward the shape's edge.  `lift` deepens it (and, through
-    // ShadowDrop, lowers it).
-    static constexpr int kShadowLayers = 5;
-    static qreal ShadowDrop(qreal lift) { return 2.0 + (3.0 * lift); }
-    static qreal ShadowSpread(qreal lift) { return static_cast<qreal>(kShadowLayers) * (1.5 + lift); }
-    static void StrokeShadow(QPainter& painter, const QPainterPath& path, qreal lift) {
-        painter.setBrush(Qt::NoBrush);
-        const int alpha = static_cast<int>(std::lround(lift > 0.0 ? 9.0 * lift : 5.0));
-        for (int layer = kShadowLayers; layer >= 1; --layer) {
-            const qreal spread = static_cast<qreal>(layer) * (1.5 + lift);
-            painter.setPen(QPen(QColor(0, 0, 0, alpha), spread * 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawPath(path);
-        }
-    }
-
-    // The wide antialiased strokes above cost far more than the rest of the
+    // StrokeShadow's wide antialiased strokes cost far more than the rest of the
     // wheel, so each shadow is stroked once into a sprite and blitted per
     // frame.  Sprites are in wheel-centre coordinates, in slice 0's
     // orientation and without the drop: every slice is slice 0 rotated about
