@@ -620,6 +620,35 @@ void EscapeCommitsTheEdit() {
         "Escape leaves the committed formula selected");
 }
 
+// A Text-tool click that places a text hands over to the Select tool at once,
+// so clicking outside the editor commits the text instead of placing another.
+void TextToolCreationSwitchesToSelect() {
+    Harness harness;
+    SelectTool(harness, cnote::settings::Tool::Text);
+    auto& controller = harness.window->Controller();
+    const auto& page = controller.DocumentRef().PageAt(0U);
+    const std::size_t textsBefore = page.texts.size();
+    const QPointF center = QRectF(harness.canvas->rect()).center();
+    SendMouse(*harness.canvas, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
+    SendMouse(*harness.canvas, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    Check(harness.canvas->EditOverlayActive(), "a Text-tool click opens the editor");
+    Check(harness.ActiveTool() == cnote::settings::Tool::Select, "placing a text switches to the Select tool");
+    if (QTextEdit* editor = harness.canvas->TextEditor(); editor != nullptr) {
+        editor->setFocus(Qt::OtherFocusReason);
+    }
+    harness.Press(Qt::Key_A);
+
+    const QPointF outside = center + QPointF(0.0, 150.0);
+    SendMouse(*harness.canvas, QEvent::MouseButtonPress, outside, Qt::LeftButton, Qt::LeftButton);
+    SendMouse(*harness.canvas, QEvent::MouseButtonRelease, outside, Qt::LeftButton, Qt::NoButton);
+    QApplication::processEvents();
+    Check(!harness.canvas->EditOverlayActive(), "clicking outside the editor commits the text");
+    Check(page.texts.size() == textsBefore + 1U && page.texts.back().content == u"a",
+        "the click outside keeps the typed text and places no second one");
+    Check(harness.ActiveTool() == cnote::settings::Tool::Select, "the Select tool stays active after the commit");
+}
+
 void EditorKeepsCtrlBWhileEditingText() {
     // Reference precedence (TextEditProc, MessageLoop.cpp): ctrl+B inside a text
     // edit is the editor's bold command, so the sidebar toggle must not steal it.
@@ -951,7 +980,7 @@ void ToolKeysRecoverAfterEditorCloses() {
     harness.canvas->CommitActiveEdit();
     QApplication::processEvents();
     Check(!harness.canvas->EditOverlayActive(), "the committed editor no longer owns the keyboard");
-    Check(harness.ActiveTool() == cnote::settings::Tool::Text, "the Text tool is still selected");
+    Check(harness.ActiveTool() == cnote::settings::Tool::Select, "placing the text switched to the Select tool");
     harness.FocusCanvas();
     harness.Press(Qt::Key_D);
     std::printf("after committing the editor, D -> tool=%s\n", ToolName(harness.ActiveTool()));
@@ -1587,6 +1616,7 @@ int main(int argc, char** argv) {
     QuickPopupIsTextFormattingWhileEditing();
     TextFormatPopupLeavesFocusWithEditor();
     EscapeCommitsTheEdit();
+    TextToolCreationSwitchesToSelect();
     PendingTextFormatSeedsNewObjects();
     AlignmentChangedWhileEditingIsCommitted();
     FormatCommandsChangeOnlyTheirProperty();

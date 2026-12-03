@@ -766,9 +766,18 @@ void QtMainWindow::CreateChrome() {
     connect(canvas_, &ui::CanvasWidget::TextBoldShortcutPressed, this, [this, toggleTextFormat]() {
         toggleTextFormat(TextToggle::Bold, settings_.textBold);
     });
-    // A keyboard commit leaves its object selected; like Excalidraw, which
-    // goes back to the selection tool once a text is placed, the Select tool
-    // takes over so the object can be moved or resized right away.
+    // Like Excalidraw, which goes back to the selection tool as soon as a
+    // text is placed, the Select tool takes over from the Text tool when it
+    // creates one: clicking outside the editor commits the text and then
+    // selects, instead of placing another text.  Clicking an existing text
+    // with the Text tool keeps the tool.
+    connect(canvas_, &ui::CanvasWidget::TextCreated, this, [this]() {
+        if (activeTool_ == settings::Tool::Text) {
+            SetActiveTool(settings::Tool::Select);
+        }
+    });
+    // A keyboard commit leaves its object selected; the Select tool takes
+    // over so the object can be moved or resized right away.
     connect(canvas_, &ui::CanvasWidget::KeyboardCommitSelected, this, [this]() {
         SetActiveTool(settings::Tool::Select);
     });
