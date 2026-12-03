@@ -242,6 +242,10 @@ SettingsDialogQt::SettingsDialogQt(
 }
 
 SettingsDialogQt::~SettingsDialogQt() {
+    // Hide while this object is whole: hiding moves the focus out of a field
+    // being edited, and its editingFinished commits through store_ and
+    // settings_.  ~QDialog would otherwise hide it after those are gone.
+    hide();
     captureState_ = {};
     if (QCoreApplication::instance() != nullptr) {
         qApp->removeEventFilter(this);
