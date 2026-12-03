@@ -1324,6 +1324,11 @@ void SettingsDialogQt::refreshColorControls() {
     accentColorEdit_->setText(FormatRgbColor(settings_.accentColor));
     accentColorButton_->setStyleSheet(ColorButtonStyle(settings_.accentColor));
     accentColorResetButton_->setEnabled(settings_.accentColor != settings::kDefaultAccentColor);
+    // The dialog's native controls (slider fills, focused fields, checked
+    // boxes) take the app accent instead of the system's.
+    QPalette accented = palette();
+    accented.setColor(QPalette::Accent, QColor::fromRgb(settings_.accentColor));
+    setPalette(accented);
     canvasColorEdit_->setText(FormatRgbColor(settings_.canvasColor));
     canvasColorButton_->setStyleSheet(ColorButtonStyle(settings_.canvasColor));
     acrylicTintColorEdit_->setText(FormatRgbColor(settings_.acrylicTintColor));
