@@ -418,6 +418,8 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     accent->editingFinished();
     Check(settings.accentColor == 0xFF2E9A5CU && accent->text() == QStringLiteral("#2E9A5C") && accentReset->isEnabled(),
         "accent applies opaque and enables Default");
+    Check(cursorSize->palette().color(QPalette::Accent) == QColor(0x2E, 0x9A, 0x5C),
+        "the dialog's sliders paint with the chosen accent");
     Check(s::SettingsStoreQt(path).Load().accentColor == 0xFF2E9A5CU, "the accent persists");
     accent->setText(QStringLiteral("nope"));
     accent->editingFinished();
@@ -428,8 +430,8 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     theme->setCurrentIndex(static_cast<int>(s::Theme::Dark));
     accentReset->click();
     Check(settings.accentColor == s::kDefaultAccentColor && accent->text() == QStringLiteral("#6965DB")
-            && !accentReset->isEnabled(),
-        "Default restores the purple");
+            && !accentReset->isEnabled() && cursorSize->palette().color(QPalette::Accent) == QColor(0x69, 0x65, 0xDB),
+        "Default restores the purple, sliders included");
 
     auto* backdrop = Find<QComboBox>(dialog, "canvasBackdropCombo");
     auto* canvasColor = Find<QLineEdit>(dialog, "canvasColorEdit");
