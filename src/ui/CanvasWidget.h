@@ -398,6 +398,8 @@ signals:
     void TextBoldShortcutPressed();
     // Escape or Ctrl+Enter committed an edit and left its object selected.
     void KeyboardCommitSelected();
+    // CreateTextAt placed a new text and opened its editor.
+    void TextCreated();
 
 protected:
     void paintEvent(QPaintEvent* event) override;

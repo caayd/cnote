@@ -6798,6 +6798,9 @@ void CanvasWidget::CreateTextAt(std::size_t pageIndex, Vec2 pagePoint, float wid
         controller_.AddTextObject(pageIndex, pagePoint, std::max(1.0f, input.textFontSize), width);
     });
     SyncEditOverlay();
+    if (controller_.EditingTextIndex().has_value()) {
+        emit TextCreated();
+    }
 }
 
 void CanvasWidget::UpdateTextCreatePreview(std::optional<TextBoxPreview> preview) {
