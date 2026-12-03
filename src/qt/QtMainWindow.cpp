@@ -352,16 +352,19 @@ bool SyncDarkPagesSettings(settings::Settings& to, const settings::Settings& fro
     return true;
 }
 
-// The theme is app-wide (one chrome palette per process): copies `from`'s
-// theme into `to`, with the canvas colours that picking it reset.  Returns
-// whether anything changed.
+// The theme and accent are app-wide (one chrome palette per process): copies
+// `from`'s accent and theme into `to`, with the canvas colours that picking
+// the theme reset.  Returns whether anything changed.
 bool SyncThemeSettings(settings::Settings& to, const settings::Settings& from) {
-    if (to.theme == from.theme) {
+    if (to.theme == from.theme && to.accentColor == from.accentColor) {
         return false;
     }
-    to.theme = from.theme;
-    to.canvasColor = from.canvasColor;
-    to.acrylicTintColor = from.acrylicTintColor;
+    to.accentColor = from.accentColor;
+    if (to.theme != from.theme) {
+        to.theme = from.theme;
+        to.canvasColor = from.canvasColor;
+        to.acrylicTintColor = from.acrylicTintColor;
+    }
     return true;
 }
 
@@ -981,9 +984,10 @@ void QtMainWindow::ApplySettingsToShell() {
     if (sidebar_ != nullptr) {
         sidebar_->SetMaximized(IsWindowMaximized());
     }
-    if (appliedTheme_ != settings_.theme) {
+    if (appliedTheme_ != settings_.theme || appliedAccentColor_ != settings_.accentColor) {
         appliedTheme_ = settings_.theme;
-        ui::SetChromeTheme(settings_.theme);
+        appliedAccentColor_ = settings_.accentColor;
+        ui::SetChromeTheme(settings_.theme, settings_.accentColor);
         if (toolbar_ != nullptr) {
             toolbar_->update();
         }

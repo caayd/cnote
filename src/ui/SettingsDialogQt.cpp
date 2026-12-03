@@ -87,6 +87,7 @@ void ClampSettings(settings::Settings& values) {
     values.drawCursorSize = std::clamp(values.drawCursorSize, 4.0f, 24.0f);
     values.autoSaveIntervalSeconds = std::min(values.autoSaveIntervalSeconds, 300U);
     values.canvasColor |= 0xFF000000U;
+    values.accentColor |= 0xFF000000U;
     values.acrylicTintColor |= 0xFF000000U;
     values.acrylicTintOpacity = std::clamp(values.acrylicTintOpacity, 0.0f, 1.0f);
     values.darkPaperColor |= 0xFF000000U;
@@ -491,6 +492,14 @@ void SettingsDialogQt::buildViewPage() {
     themeCombo_->addItem(QStringLiteral("OLED (black)"));
     themeCombo_->addItem(QStringLiteral("Light"));
     AddFormRow(appearance, QStringLiteral("Theme"), themeCombo_);
+    QWidget* accentRow = MakeColorRow(accentColorEdit_, accentColorButton_, "accentColor", page);
+    accentRow->setToolTip(QStringLiteral("Highlights in the toolbar, sidebar and menus, and the selection boxes."));
+    accentColorResetButton_ = new QPushButton(QStringLiteral("Default"), accentRow);
+    accentColorResetButton_->setObjectName(QStringLiteral("accentColorResetButton"));
+    accentColorResetButton_->setToolTip(QStringLiteral("Restore the default purple"));
+    // After the hex field and swatch, before the row's trailing stretch.
+    static_cast<QHBoxLayout*>(accentRow->layout())->insertWidget(2, accentColorResetButton_);
+    AddFormRow(appearance, QStringLiteral("Accent Color"), accentRow);
 
     QFormLayout* cursor = AddFormGroup(pageLayout, QStringLiteral("Cursor"), page);
     drawCursorKindCombo_ = new QComboBox(page);
@@ -589,6 +598,18 @@ void SettingsDialogQt::buildViewPage() {
         if (refreshing_ || index < 0) return;
         settings::Settings candidate = settings_;
         candidate.canvasBackdrop = static_cast<settings::CanvasBackdrop>(index);
+        persist(std::move(candidate));
+        refreshColorControls();
+    });
+    connect(accentColorEdit_, &QLineEdit::editingFinished, this, [this] {
+        applyOpaqueColorEdit(accentColorEdit_, &settings::Settings::accentColor);
+    });
+    connect(accentColorButton_, &QPushButton::clicked, this, [this] {
+        pickOpaqueColor(&settings::Settings::accentColor);
+    });
+    connect(accentColorResetButton_, &QPushButton::clicked, this, [this] {
+        settings::Settings candidate = settings_;
+        candidate.accentColor = settings::kDefaultAccentColor;
         persist(std::move(candidate));
         refreshColorControls();
     });
@@ -1294,11 +1315,15 @@ void SettingsDialogQt::pickOpaqueColor(std::uint32_t settings::Settings::*field)
 }
 
 void SettingsDialogQt::refreshColorControls() {
+    const QSignalBlocker blockAccent(accentColorEdit_);
     const QSignalBlocker blockColor(canvasColorEdit_);
     const QSignalBlocker blockTint(acrylicTintColorEdit_);
     const QSignalBlocker blockOpacity(acrylicTintOpacitySlider_);
     const QSignalBlocker blockDarkPaper(darkPaperColorEdit_);
     const QSignalBlocker blockDarkInk(darkInkColorEdit_);
+    accentColorEdit_->setText(FormatRgbColor(settings_.accentColor));
+    accentColorButton_->setStyleSheet(ColorButtonStyle(settings_.accentColor));
+    accentColorResetButton_->setEnabled(settings_.accentColor != settings::kDefaultAccentColor);
     canvasColorEdit_->setText(FormatRgbColor(settings_.canvasColor));
     canvasColorButton_->setStyleSheet(ColorButtonStyle(settings_.canvasColor));
     acrylicTintColorEdit_->setText(FormatRgbColor(settings_.acrylicTintColor));

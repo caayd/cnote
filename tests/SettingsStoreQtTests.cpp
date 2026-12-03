@@ -113,6 +113,7 @@ bool SameSettings(const cnote::settings::Settings& a, const cnote::settings::Set
     if (a.drawCursorKind != b.drawCursorKind) return fail("drawCursorKind");
     if (a.drawCursorSize != b.drawCursorSize) return fail("drawCursorSize");
     if (a.theme != b.theme) return fail("theme");
+    if (a.accentColor != b.accentColor) return fail("accentColor");
     if (a.canvasBackdrop != b.canvasBackdrop) return fail("canvasBackdrop");
     if (a.canvasColor != b.canvasColor) return fail("canvasColor");
     if (a.acrylicTintColor != b.acrylicTintColor) return fail("acrylicTintColor");
@@ -390,6 +391,7 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     payload << "draw_cursor_kind=precision_crosshair\n";
     payload << "draw_cursor_size=1\n";
     payload << "theme=light\n";
+    payload << "accent_color=0012AB34\n";
     payload << "canvas_backdrop=acrylic\n";
     payload << "canvas_color=00102030\n";
     payload << "acrylic_tint_color=FF405060\n";
@@ -452,6 +454,7 @@ void ParsesRealPayload(const std::filesystem::path& scratch) {
     Check(settings.drawCursorKind == s::DrawCursorKind::PrecisionCrosshair, "draw_cursor_kind parsed");
     Check(settings.drawCursorSize == 4.0f, "draw_cursor_size clamps to 4");
     Check(settings.theme == s::Theme::Light, "theme parsed");
+    Check(settings.accentColor == 0xFF12AB34U, "accent_color parsed as opaque hex");
     Check(settings.canvasBackdrop == s::CanvasBackdrop::Acrylic, "canvas_backdrop parsed");
     Check(settings.canvasColor == 0xFF102030U, "canvas_color parsed as opaque hex");
     Check(settings.acrylicTintColor == 0xFF405060U, "acrylic_tint_color parsed as hex");
@@ -569,6 +572,7 @@ void PersistenceKeepsPreviousFile(const std::filesystem::path& scratch) {
     settings.palette = { 0xFF010203U, 0xFF040506U };
     settings.autoHideToolbar = true;
     settings.theme = cnote::settings::Theme::Oled;
+    settings.accentColor = 0xFF2E9A5CU;
     settings.canvasBackdrop = cnote::settings::CanvasBackdrop::Transparent;
     settings.canvasColor = 0xFF203040U;
     settings.acrylicTintColor = 0xFF506070U;

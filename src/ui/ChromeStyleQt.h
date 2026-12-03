@@ -19,11 +19,8 @@ namespace cnote::ui {
 
 // The application-chrome palette and paint helpers.  Every colour the
 // toolbar, sidebar, popups, palette wheel and canvas chrome paint comes from
-// the active theme's ChromePalette (settings `theme`); SetChromeTheme switches
-// it process-wide.
-
-// The purple of the canvas selection boxes, and every theme's accent.
-inline constexpr std::uint32_t kChromeSelectionAccent = 0xFF6965DBU;
+// the active ChromePalette: the theme's (settings `theme`) around the user's
+// accent (settings `accent_color`).  SetChromeTheme switches it process-wide.
 
 struct ChromePalette {
     bool dark = true;
@@ -87,13 +84,17 @@ struct ChromePalette {
     std::uint32_t captionTextWin10Inactive;
 };
 
-[[nodiscard]] CNOTE_UI_EXPORT const ChromePalette& ChromePaletteFor(settings::Theme theme);
+// `theme`'s palette with `accent` (opaque RGB) as its accent.  The stock
+// palettes are hand-tuned for settings::kDefaultAccentColor; any other accent
+// also recolours the tints derived from it (selected icons, accent fills).
+[[nodiscard]] CNOTE_UI_EXPORT ChromePalette ChromePaletteFor(
+    settings::Theme theme, std::uint32_t accent = settings::kDefaultAccentColor);
 // The palette every chrome widget paints with now.
 [[nodiscard]] CNOTE_UI_EXPORT const ChromePalette& Chrome();
-// Makes `theme` the active palette and points the application's colour
-// scheme (native menus and dialogs) at its light/dark mode.  Callers repaint
-// their widgets.
-CNOTE_UI_EXPORT void SetChromeTheme(settings::Theme theme);
+// Makes ChromePaletteFor(theme, accent) the active palette and points the
+// application's colour scheme (native menus and dialogs) at its light/dark
+// mode.  Callers repaint their widgets.
+CNOTE_UI_EXPORT void SetChromeTheme(settings::Theme theme, std::uint32_t accent);
 
 // The close button keeps the system red and white glyph in every theme
 // (App.cpp:6573 = the WinUI/DWM red; pressed: alpha E6 fill, B3 glyph).

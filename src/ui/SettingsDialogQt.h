@@ -206,6 +206,9 @@ private:
     QSlider* strokeSmoothingSlider_ = nullptr;
     QLabel* strokeSmoothingLabel_ = nullptr;
     QComboBox* themeCombo_ = nullptr;
+    QLineEdit* accentColorEdit_ = nullptr;
+    QPushButton* accentColorButton_ = nullptr;
+    QPushButton* accentColorResetButton_ = nullptr;
     QComboBox* drawCursorKindCombo_ = nullptr;
     QComboBox* canvasBackdropCombo_ = nullptr;
     QFormLayout* canvasForm_ = nullptr;

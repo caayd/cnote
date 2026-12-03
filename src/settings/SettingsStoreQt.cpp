@@ -943,6 +943,13 @@ Settings SettingsStoreQt::ParseText(std::string_view text) {
             continue;
         }
 
+        if (key == "accent_color") {
+            if (const auto parsed = ParseUnsignedInt(value, 16); parsed.has_value()) {
+                settings.accentColor = *parsed | 0xFF000000U;
+            }
+            continue;
+        }
+
         if (key == "canvas_backdrop") {
             if (const auto parsed = ParseCanvasBackdropConfigName(value); parsed.has_value()) {
                 settings.canvasBackdrop = *parsed;
@@ -1207,6 +1214,8 @@ std::string SettingsStoreQt::Serialize(const Settings& settings) {
     output << "draw_cursor_kind=" << DrawCursorKindConfigName(settings.drawCursorKind) << '\n';
     output << "draw_cursor_size=" << settings.drawCursorSize << '\n';
     output << "theme=" << ThemeConfigName(settings.theme) << '\n';
+    output << "accent_color=" << std::hex << std::uppercase << settings.accentColor
+           << std::dec << std::nouppercase << '\n';
     output << "canvas_backdrop=" << CanvasBackdropConfigName(settings.canvasBackdrop) << '\n';
     output << "canvas_color=" << std::hex << std::uppercase << settings.canvasColor
            << std::dec << std::nouppercase << '\n';
