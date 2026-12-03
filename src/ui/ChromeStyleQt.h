@@ -57,11 +57,10 @@ struct ChromePalette {
     std::uint32_t formatAccentFill;
     std::uint32_t palettePicker;
 
-    // Palette wheel: tool slices, the faint edge a slice or the centre disc
-    // takes when its fill is close to the backdrop, and the centre disc
-    // (zoom-preset mode tints it with the accent).
+    // Palette wheel: tool slices and the centre disc, unoutlined (the gaps
+    // and drop shadows separate them); zoom-preset mode tints the centre
+    // with the accent and rings it.
     std::uint32_t wheelUnselectedFill;
-    std::uint32_t wheelSliceEdge;
     std::uint32_t wheelToolIconTint;
     std::uint32_t wheelSelectedIconTint;
     std::uint32_t wheelCenterFill;
