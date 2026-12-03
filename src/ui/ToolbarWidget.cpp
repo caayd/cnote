@@ -1190,7 +1190,7 @@ protected:
                 DrawShadow(painter, SliceShadow(step, true), center, sliceDegrees(index),
                     ShadowDrop(static_cast<qreal>(step) / static_cast<qreal>(kShadowLiftSteps)));
             }
-            painter.setPen(QPen(ChromeColor(Chrome().wheelSliceEdge), 1.0));
+            painter.setPen(Qt::NoPen);
             painter.setBrush(FillColor(index));
             painter.drawPath(path);
             const qreal glyphRadius = (ringInner + outer + (qt::PaletteWheelHoverGrow() * lift(index))) * 0.5;
@@ -1207,7 +1207,7 @@ protected:
         QPainterPath disc;
         disc.addEllipse(center, layout.innerRadius, layout.innerRadius);
         DrawShadow(painter, discShadow_, center, 0.0, ShadowDrop(0.0));
-        painter.setPen(QPen(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterBorder : Chrome().wheelSliceEdge), zoomCentre ? 1.5 : 1.0));
+        painter.setPen(zoomCentre ? QPen(ChromeColor(Chrome().wheelZoomCenterBorder), 1.5) : QPen(Qt::NoPen));
         painter.setBrush(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterFill : Chrome().wheelCenterFill));
         painter.drawPath(disc);
         if (zoomToggleEnabled) {
