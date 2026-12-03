@@ -37,8 +37,8 @@ inline constexpr std::array<std::uint32_t, 10> kDefaultPageColors {
 };
 
 // The application chrome's colour theme.  Dark is a monochrome dark grey,
-// Oled is pure black, Light is a light grey; all share the selection purple
-// as their accent.
+// Oled is pure black, Light is a light grey; each takes accentColor as its
+// accent.
 enum class Theme {
     Dark,
     Oled,
@@ -60,6 +60,9 @@ enum class Theme {
 }
 
 inline constexpr std::uint32_t kDefaultCanvasColor = ThemeCanvasColor(Theme::Dark);
+
+// The selection purple: the chrome accent until the user picks another.
+inline constexpr std::uint32_t kDefaultAccentColor = 0xFF6965DBU;
 
 // Dark pages defaults: the lightest dark page preset and a soft light ink.
 inline constexpr std::uint32_t kDefaultDarkPaperColor = 0xFF1C2430U;
@@ -150,6 +153,9 @@ struct Settings {
     DrawCursorKind drawCursorKind = DrawCursorKind::Dot;
     float drawCursorSize = 8.0f;
     Theme theme = Theme::Dark;
+    // Opaque RGB (alpha is always 0xFF): the chrome's highlights and the
+    // canvas selection boxes.
+    std::uint32_t accentColor = kDefaultAccentColor;
     CanvasBackdrop canvasBackdrop = CanvasBackdrop::Solid;
     // Opaque RGB (alpha is always 0xFF).  The tint opacity runs 0..1; 0 shows
     // the system acrylic material untouched.

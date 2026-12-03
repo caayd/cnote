@@ -138,6 +138,7 @@ void ControlInventory(const std::filesystem::path& scratch) {
             { "brushSizePresetEdit", "Sizes" },
             { "textSizePresetEdit1", "Sizes" },
             { "themeCombo", "View" },
+            { "accentColorEdit", "View" },
             { "drawCursorKindCombo", "View" },
             { "drawCursorSizeSlider", "View" },
             { "canvasBackdropCombo", "View" },
@@ -407,6 +408,28 @@ void DrawingOperations(const std::filesystem::path& scratch) {
     theme->setCurrentIndex(static_cast<int>(s::Theme::Dark));
     Check(settings.theme == s::Theme::Dark && settings.canvasColor == s::kDefaultCanvasColor,
         "picking Dark restores the default canvas");
+
+    // The accent applies opaque and persists; Default restores the purple.
+    auto* accent = Find<QLineEdit>(dialog, "accentColorEdit");
+    auto* accentReset = Find<QPushButton>(dialog, "accentColorResetButton");
+    Check(accent->text() == QStringLiteral("#6965DB") && !accentReset->isEnabled(),
+        "accent shows the default purple with Default disabled");
+    accent->setText(QStringLiteral("#802E9A5C"));
+    accent->editingFinished();
+    Check(settings.accentColor == 0xFF2E9A5CU && accent->text() == QStringLiteral("#2E9A5C") && accentReset->isEnabled(),
+        "accent applies opaque and enables Default");
+    Check(s::SettingsStoreQt(path).Load().accentColor == 0xFF2E9A5CU, "the accent persists");
+    accent->setText(QStringLiteral("nope"));
+    accent->editingFinished();
+    Check(settings.accentColor == 0xFF2E9A5CU && accent->text() == QStringLiteral("#2E9A5C"),
+        "invalid accent keeps and restores the value");
+    theme->setCurrentIndex(static_cast<int>(s::Theme::Light));
+    Check(settings.accentColor == 0xFF2E9A5CU, "a theme pick keeps the accent");
+    theme->setCurrentIndex(static_cast<int>(s::Theme::Dark));
+    accentReset->click();
+    Check(settings.accentColor == s::kDefaultAccentColor && accent->text() == QStringLiteral("#6965DB")
+            && !accentReset->isEnabled(),
+        "Default restores the purple");
 
     auto* backdrop = Find<QComboBox>(dialog, "canvasBackdropCombo");
     auto* canvasColor = Find<QLineEdit>(dialog, "canvasColorEdit");

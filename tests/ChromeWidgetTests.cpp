@@ -1764,6 +1764,11 @@ void TestSidebarDragReorder() {
         const QPoint probe = (QPointF(page1.center().x(), *lineY) * painted.devicePixelRatio()).toPoint();
         Check(painted.pixelColor(probe) == cnote::ui::ChromeColor(cnote::ui::Chrome().accent),
             "the indicator line is painted in the accent colour");
+        // A custom accent repaints the same indicator in that colour.
+        cnote::ui::SetChromeTheme(cnote::settings::Theme::Dark, 0xFF2E9A5CU);
+        const QImage custom = sidebar.grab().toImage();
+        Check(custom.pixelColor(probe) == QColor(0x2E, 0x9A, 0x5C), "the indicator follows a custom accent");
+        cnote::ui::SetChromeTheme(cnote::settings::Theme::Dark, cnote::settings::kDefaultAccentColor);
     }
     SendMouse(sidebar, QEvent::MouseButtonRelease, belowPage1, Qt::LeftButton, Qt::NoButton);
     Check(moves.size() == 1U && moves.back().first == std::vector<std::size_t> { 0 } && moves.back().second == 2U,
@@ -2395,7 +2400,7 @@ void TestToolbarPaintsActiveTheme() {
     toolbar.SetSettings(BuildSettings());
     toolbar.resize(900, static_cast<int>(std::lround(qt::ToolbarHeight(false))));
     for (const s::Theme theme : { s::Theme::Light, s::Theme::Oled, s::Theme::Dark }) {
-        cnote::ui::SetChromeTheme(theme);
+        cnote::ui::SetChromeTheme(theme, s::kDefaultAccentColor);
         const QImage painted = toolbar.grab().toImage();
         const QPoint corner = (QPointF(1.0, 1.0) * painted.devicePixelRatio()).toPoint();
         Check(painted.pixelColor(corner) == cnote::ui::ChromeColor(cnote::ui::ChromePaletteFor(theme).toolbarBackground),

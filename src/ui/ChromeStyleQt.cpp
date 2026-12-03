@@ -3,6 +3,8 @@
 #include <QGuiApplication>
 #include <QStyleHints>
 
+#include <cmath>
+
 namespace cnote::ui {
 
 namespace {
@@ -27,7 +29,7 @@ constexpr ChromePalette kDarkPalette {
     .panelFill = 0xFF1A1A1AU,
     .panelStroke = 0xFF363636U,
     .buttonFillHover = 0xFF2A2A2AU,
-    .accent = kChromeSelectionAccent,
+    .accent = settings::kDefaultAccentColor,
     .textPrimary = 0xFFEDEDEDU,
     .textMuted = 0xFFA3A3A3U,
     .iconDisabled = 0xFF6B6B6BU,
@@ -78,7 +80,7 @@ constexpr ChromePalette kOledPalette {
     .panelFill = 0xFF0A0A0AU,
     .panelStroke = 0xFF2B2B2BU,
     .buttonFillHover = 0xFF1F1F1FU,
-    .accent = kChromeSelectionAccent,
+    .accent = settings::kDefaultAccentColor,
     .textPrimary = 0xFFEDEDEDU,
     .textMuted = 0xFF9E9E9EU,
     .iconDisabled = 0xFF5C5C5CU,
@@ -130,7 +132,7 @@ constexpr ChromePalette kLightPalette {
     .panelFill = 0xFFFCFCFCU,
     .panelStroke = 0xFFD0D0D0U,
     .buttonFillHover = 0xFFE3E3E3U,
-    .accent = kChromeSelectionAccent,
+    .accent = settings::kDefaultAccentColor,
     .textPrimary = 0xFF1F1F1FU,
     .textMuted = 0xFF5E5E5EU,
     .iconDisabled = 0xFFADADADU,
@@ -171,30 +173,68 @@ constexpr ChromePalette kLightPalette {
     .captionTextWin10Inactive = 0x99000000U,
 };
 
-const ChromePalette* activePalette = &kDarkPalette;
+ChromePalette activePalette = kDarkPalette;
+
+// Per-channel blend of two opaque colours: `t` 0 is `from`, 1 is `to`.
+std::uint32_t Mix(std::uint32_t from, std::uint32_t to, double t) {
+    std::uint32_t mixed = 0xFF000000U;
+    for (const int shift : { 0, 8, 16 }) {
+        const double a = static_cast<double>((from >> shift) & 0xFFU);
+        const double b = static_cast<double>((to >> shift) & 0xFFU);
+        mixed |= static_cast<std::uint32_t>(std::lround(a + (b - a) * t)) << shift;
+    }
+    return mixed;
+}
+
+std::uint32_t WithAlpha(std::uint32_t color, std::uint32_t alpha) {
+    return (color & 0x00FFFFFFU) | (alpha << 24);
+}
 
 }  // namespace
 
-const ChromePalette& ChromePaletteFor(settings::Theme theme) {
+ChromePalette ChromePaletteFor(settings::Theme theme, std::uint32_t accent) {
+    ChromePalette palette = kDarkPalette;
     switch (theme) {
     case settings::Theme::Oled:
-        return kOledPalette;
+        palette = kOledPalette;
+        break;
     case settings::Theme::Light:
-        return kLightPalette;
+        palette = kLightPalette;
+        break;
     case settings::Theme::Dark:
         break;
     }
-    return kDarkPalette;
+    accent |= 0xFF000000U;
+    if (accent == palette.accent) {
+        return palette;
+    }
+    // The stock tints' relation to the default accent: on dark chrome the
+    // selected icon is a lighter accent and the accent fill a dim one over the
+    // panel; on light chrome the icon is a deeper accent (white would vanish on
+    // the wheel's slices) and the fill a pale one.
+    palette.accent = accent;
+    if (palette.dark) {
+        palette.iconSelected = Mix(accent, 0xFFFFFFFFU, 0.45);
+        palette.formatAccentFill = Mix(palette.panelFill, accent, 0.37);
+        palette.wheelZoomCenterBorder = WithAlpha(palette.iconSelected, 0xEBU);
+    } else {
+        palette.iconSelected = Mix(accent, 0xFF000000U, 0.2);
+        palette.wheelSelectedIconTint = palette.iconSelected;
+        palette.formatAccentFill = Mix(palette.panelFill, accent, 0.2);
+        palette.wheelZoomCenterBorder = WithAlpha(accent, 0xEBU);
+    }
+    palette.wheelZoomCenterFill = palette.formatAccentFill;
+    return palette;
 }
 
 const ChromePalette& Chrome() {
-    return *activePalette;
+    return activePalette;
 }
 
-void SetChromeTheme(settings::Theme theme) {
-    activePalette = &ChromePaletteFor(theme);
+void SetChromeTheme(settings::Theme theme, std::uint32_t accent) {
+    activePalette = ChromePaletteFor(theme, accent);
     if (qGuiApp != nullptr) {
-        qGuiApp->styleHints()->setColorScheme(activePalette->dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+        qGuiApp->styleHints()->setColorScheme(activePalette.dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
     }
 }
 

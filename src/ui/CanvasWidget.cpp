@@ -109,7 +109,6 @@ constexpr int kLatexPopupPageStep = 8;
 // a 1 px frame 4 px outside the selection, 8 px round-cornered corner handles
 // 2 px past the frame corners, and a round rotate handle 18 px above the frame.
 // Sides have no visible handle; a band along each frame edge resizes instead.
-constexpr QRgb kSelectionColor = kChromeSelectionAccent;
 constexpr qreal kSelectionFramePadding = 4.0;
 constexpr qreal kSelectionHandleSize = 8.0;
 constexpr qreal kSelectionHandleCornerRadius = 2.0;
@@ -7403,7 +7402,7 @@ void CanvasWidget::PaintTextCreatePreview(QPainter& painter) {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     // A dashed outline in the selection colour: the box the new text wraps in.
-    painter.setPen(QPen(QColor::fromRgb(kSelectionColor), 1.0, Qt::DashLine));
+    painter.setPen(QPen(ChromeColor(Chrome().accent), 1.0, Qt::DashLine));
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(frame);
     painter.restore();
@@ -7458,7 +7457,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
     // one object gets a solid frame; several get a solid outline each plus a
     // dotted frame around them all.  The frame carries white corner and rotate
     // handles.
-    const QColor selectionColor = QColor::fromRgb(kSelectionColor);
+    const QColor selectionColor = ChromeColor(Chrome().accent);
     const QPen solidPen(selectionColor, 1.0);
     QPen dottedPen(selectionColor, 1.0);
     dottedPen.setDashPattern({ 2.0, 2.0 });

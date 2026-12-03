@@ -352,8 +352,9 @@ private:
     // it put in effect.
     std::optional<settings::CanvasBackdrop> appliedBackdrop_ {};
     settings::CanvasBackdrop effectiveBackdrop_ = settings::CanvasBackdrop::Solid;
-    // The settings theme last handed to ui::SetChromeTheme.
+    // The settings theme and accent last handed to ui::SetChromeTheme.
     std::optional<settings::Theme> appliedTheme_ {};
+    std::optional<std::uint32_t> appliedAccentColor_ {};
     settings::Tool activeTool_ = settings::Tool::Draw;
     // What the canvas and sidebar paint pages with (null: stored colours).
     std::shared_ptr<const render::DarkPages> darkPages_ {};
