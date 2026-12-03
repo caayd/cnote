@@ -57,8 +57,9 @@ struct ChromePalette {
     std::uint32_t formatAccentFill;
     std::uint32_t palettePicker;
 
-    // Palette wheel: tool slices, the hairline that separates them, and the
-    // centre disc (zoom-preset mode tints it with the accent).
+    // Palette wheel: tool slices, the faint edge a slice or the centre disc
+    // takes when its fill is close to the backdrop, and the centre disc
+    // (zoom-preset mode tints it with the accent).
     std::uint32_t wheelUnselectedFill;
     std::uint32_t wheelSliceEdge;
     std::uint32_t wheelToolIconTint;
@@ -67,7 +68,8 @@ struct ChromePalette {
     std::uint32_t wheelZoomCenterFill;
     std::uint32_t wheelZoomCenterBorder;
 
-    // The outline around each page on the canvas.
+    // The hairline around each page on the canvas: translucent, so it only
+    // shows where the page is close to the backdrop (dark pages).
     std::uint32_t pageBorder;
 
     // In-client caption buttons paint with the OS-native chrome style: the

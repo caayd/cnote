@@ -1190,8 +1190,9 @@ protected:
                 DrawShadow(painter, SliceShadow(step, true), center, sliceDegrees(index),
                     ShadowDrop(static_cast<qreal>(step) / static_cast<qreal>(kShadowLiftSteps)));
             }
-            painter.setPen(QPen(ChromeColor(Chrome().wheelSliceEdge), 1.0));
-            painter.setBrush(FillColor(index));
+            const QColor fill = FillColor(index);
+            painter.setPen(NeedsEdge(fill) ? QPen(ChromeColor(Chrome().wheelSliceEdge), 1.0) : QPen(Qt::NoPen));
+            painter.setBrush(fill);
             painter.drawPath(path);
             const qreal glyphRadius = (ringInner + outer + (qt::PaletteWheelHoverGrow() * lift(index))) * 0.5;
             PaintGlyph(painter, index, Polar(sliceOrigin(index), glyphRadius, bisector(index)), lift(index), dpr);
@@ -1207,8 +1208,13 @@ protected:
         QPainterPath disc;
         disc.addEllipse(center, layout.innerRadius, layout.innerRadius);
         DrawShadow(painter, discShadow_, center, 0.0, ShadowDrop(0.0));
-        painter.setPen(QPen(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterBorder : Chrome().wheelSliceEdge), zoomCentre ? 1.5 : 1.0));
-        painter.setBrush(ChromeColor(zoomCentre ? Chrome().wheelZoomCenterFill : Chrome().wheelCenterFill));
+        const QColor discFill = ChromeColor(zoomCentre ? Chrome().wheelZoomCenterFill : Chrome().wheelCenterFill);
+        if (zoomCentre) {
+            painter.setPen(QPen(ChromeColor(Chrome().wheelZoomCenterBorder), 1.5));
+        } else {
+            painter.setPen(NeedsEdge(discFill) ? QPen(ChromeColor(Chrome().wheelSliceEdge), 1.0) : QPen(Qt::NoPen));
+        }
+        painter.setBrush(discFill);
         painter.drawPath(disc);
         if (zoomToggleEnabled) {
             const int extent = std::max(1, static_cast<int>(std::lround(kPaletteWheelCenterIconHalfDip * 2.0)));
@@ -1614,6 +1620,15 @@ private:
             return ChromeColor(palette_[index]);
         }
         return ChromeColor(Chrome().wheelUnselectedFill);
+    }
+
+    // Slices and the centre disc carry no outline: the gaps and drop shadows
+    // separate them.  Only a fill close to the theme's backdrop takes the
+    // faint edge, since there the shadow has nothing to darken (a black
+    // swatch on the dark canvas).
+    [[nodiscard]] static bool NeedsEdge(const QColor& fill) {
+        constexpr int kEdgeLumaContrast = 48;
+        return qAbs(qGray(fill.rgb()) - qGray(ChromeColor(Chrome().windowBackground).rgb())) < kEdgeLumaContrast;
     }
 
     ToolbarWidget* owner_ = nullptr;

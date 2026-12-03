@@ -58,7 +58,7 @@ constexpr ChromePalette kDarkPalette {
     .wheelCenterFill = 0xFF1A1A1AU,
     .wheelZoomCenterFill = 0xFF36346BU,
     .wheelZoomCenterBorder = 0xEBA9A6F5U,
-    .pageBorder = 0xFF5C5C5CU,
+    .pageBorder = 0x1FFFFFFFU,
     .captionFillHover = kDarkCaptionFillHover,
     .captionFillPressed = kDarkCaptionFillPressed,
     .captionFillWin10Hover = kDarkCaptionFillWin10Hover,
@@ -109,7 +109,7 @@ constexpr ChromePalette kOledPalette {
     .wheelCenterFill = 0xFF0A0A0AU,
     .wheelZoomCenterFill = 0xFF2C2A5CU,
     .wheelZoomCenterBorder = 0xEBA9A6F5U,
-    .pageBorder = 0xFF474747U,
+    .pageBorder = 0x1FFFFFFFU,
     .captionFillHover = kDarkCaptionFillHover,
     .captionFillPressed = kDarkCaptionFillPressed,
     .captionFillWin10Hover = kDarkCaptionFillWin10Hover,
@@ -161,7 +161,7 @@ constexpr ChromePalette kLightPalette {
     .wheelCenterFill = 0xFFFCFCFCU,
     .wheelZoomCenterFill = 0xFFE0DFF8U,
     .wheelZoomCenterBorder = 0xEB6965DBU,
-    .pageBorder = 0xFFB3B3B3U,
+    .pageBorder = 0x1F000000U,
     .captionFillHover = 0x09000000U,         // fillSubtleSecondary (light)
     .captionFillPressed = 0x06000000U,       // fillSubtleTertiary (light)
     .captionFillWin10Hover = 0xFFE5E5E5U,
