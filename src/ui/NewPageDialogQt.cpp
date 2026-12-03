@@ -79,7 +79,12 @@ NewPageDialogQt::NewPageDialogQt(settings::Settings& settings, QWidget* parent)
     refreshFromSettings();
 }
 
-NewPageDialogQt::~NewPageDialogQt() = default;
+NewPageDialogQt::~NewPageDialogQt() {
+    // Hide while this object is whole: hiding moves the focus out of a field
+    // being edited, and its editingFinished reads draft_ and settings_.
+    // ~QDialog would otherwise hide it after draft_ is gone.
+    hide();
+}
 
 void NewPageDialogQt::buildUi() {
     auto* root = new QVBoxLayout(this);

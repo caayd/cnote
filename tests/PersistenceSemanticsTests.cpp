@@ -55,11 +55,13 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QLineEdit>
 #include <QEventLoop>
 #include <QMessageBox>
 #include <QAbstractButton>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QTabWidget>
 #include <QPageSize>
 #include <QSlider>
 #include <QString>
@@ -421,6 +423,61 @@ void AutoSaveIntervalFollowsSettings() {
     Check(!manager.IsAutoSaveTimerActive(windowSession) && !manager.IsAutoSaveTimerActive(otherSession),
         "Off reaches every open window again");
     cnote::qt::QtMainWindow::SetHeadlessModals(headless);
+}
+
+// Destroying a window whose settings dialog has a focused field: the field's
+// focus-out (editingFinished) fires while the dialog tears down, and its edit
+// must commit against the window's live settings, not freed ones.
+void PendingSettingsEditCommitsWhenTheWindowIsDestroyed() {
+    const std::filesystem::path dir = MakeTempDir("settings-teardown");
+    cnote::settings::SettingsStoreQt::OverrideSettingsPath(dir / "settings.ini");
+    {
+        cnote::AppManager manager;
+        auto window = std::make_unique<cnote::qt::QtMainWindow>(manager);
+        window->ToggleSettingsDialog();
+        auto* dialog = window->findChild<cnote::ui::SettingsDialogQt*>();
+        auto* tabs = window->findChild<QTabWidget*>(QStringLiteral("categoryTabs"));
+        auto* edit = window->findChild<QLineEdit*>(QStringLiteral("canvasColorEdit"));
+        Check(dialog != nullptr && tabs != nullptr && edit != nullptr, "the settings dialog exposes the canvas color field");
+        if (dialog == nullptr || tabs == nullptr || edit == nullptr) {
+            return;
+        }
+        for (int index = 0; index < tabs->count(); ++index) {
+            if (tabs->widget(index)->isAncestorOf(edit)) {
+                tabs->setCurrentIndex(index);
+            }
+        }
+        dialog->activateWindow();
+        edit->setFocus();
+        QApplication::processEvents();
+        Check(edit->hasFocus(), "the canvas color field has the focus");
+        edit->setText(QStringLiteral("#123456"));
+        window.reset();
+    }
+    Check(cnote::settings::SettingsStoreQt().Load().canvasColor == 0xFF123456U,
+        "a focused settings edit commits when its window is destroyed");
+}
+
+// The same teardown for the new-page dialog: its focused field's focus-out
+// rereads the draft and the window's palette while the window is destroyed.
+void PendingNewPageEditSurvivesWindowDestruction() {
+    cnote::AppManager manager;
+    auto window = std::make_unique<cnote::qt::QtMainWindow>(manager);
+    window->OpenNewPageSettings();
+    auto* dialog = window->findChild<cnote::ui::NewPageDialogQt*>();
+    auto* edit = dialog != nullptr ? dialog->findChild<QLineEdit*>(QStringLiteral("hexColorEdit")) : nullptr;
+    Check(edit != nullptr, "the new-page dialog exposes its color field");
+    if (edit == nullptr) {
+        return;
+    }
+    dialog->activateWindow();
+    edit->setFocus();
+    QApplication::processEvents();
+    Check(edit->hasFocus(), "the new-page color field has the focus");
+    edit->setText(QStringLiteral("#ABCDEF"));
+    // Destroying the window must not crash: before the fix the focus-out
+    // read the freed draft and settings.
+    window.reset();
 }
 
 void AutoSaveReportsFailureOncePerStreak() {
@@ -2858,6 +2915,8 @@ int main(int argc, char** argv) {
     AutoSaveReportsFailureOncePerStreak();
     AutoSaveWritesTheDirtyRevision();
     AutoSaveIntervalFollowsSettings();
+    PendingSettingsEditCommitsWhenTheWindowIsDestroyed();
+    PendingNewPageEditSurvivesWindowDestruction();
     EditDuringSaveKeepsSessionDirty();
     SaveAsDuringInFlightSaveCommitsBothDestinations();
     FailedAsynchronousSaveKeepsDirtyAndReports();

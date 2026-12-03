@@ -1619,6 +1619,14 @@ void QtMainWindow::PasteSelection() {
 }
 
 QtMainWindow::~QtMainWindow() {
+    // The settings and new-page dialogs read settings_ by reference, and
+    // tearing one down can still commit its focused field (focus-out emits
+    // editingFinished): destroy them while settings_ and the shell they apply
+    // to exist, not as children after the members are gone.
+    delete settingsDialog_;
+    settingsDialog_ = nullptr;
+    delete newPageDialog_;
+    newPageDialog_ = nullptr;
     // The render workers use the controller's PDF backend; stop them while
     // the controller (a member, destroyed before child widgets) still exists.
     canvas_->SetBackgroundRendering(false);
