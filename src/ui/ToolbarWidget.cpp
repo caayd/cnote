@@ -2285,10 +2285,13 @@ void ToolbarWidget::PaintBand(QPainter& painter) {
     const qt::ToolbarLayout layout = ComputeLayout();
     const qt::ToolbarTitleLayout titleLayout = ComputeTitleLayout();
 
+    // A selected tool takes the full accent on dark chrome, as the rest of the
+    // chrome does; light chrome keeps its deeper selected-icon tint.
     auto paintIconButton = [&](const QRectF& rect, settings::Tool tool, bool selected, bool enabled = true) {
-        const QColor tint = !enabled ? ChromeColor(Chrome().iconDisabled)
-            : (selected ? ChromeColor(Chrome().iconSelected) : ChromeColor(Chrome().textPrimary));
-        PaintIconOrFallback(painter, rect, ToolIconName(tool), ToolFallbackLabel(tool), tint, 15);
+        const ChromePalette& chrome = Chrome();
+        const std::uint32_t tint = !enabled ? chrome.iconDisabled
+            : (selected ? (chrome.dark ? chrome.accent : chrome.iconSelected) : chrome.textPrimary);
+        PaintIconOrFallback(painter, rect, ToolIconName(tool), ToolFallbackLabel(tool), ChromeColor(tint), 15);
     };
 
     auto paintHover = [&](const QRectF& rect, ToolbarControl control) {
