@@ -7596,12 +7596,14 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
     }
 
     // Live marquee / lasso, Excalidraw's selection box: a solid 1 px outline
-    // over a faint blue wash.  A pdf text drag suppresses it entirely (the
-    // char boxes above are the feedback).
+    // over a faint wash of the accent.  A pdf text drag suppresses it entirely
+    // (the char boxes above are the feedback).
     if (selection_.Active() && selection_.mode != SelectionGesture::Mode::PdfText) {
         const bool lasso = selection_.mode == SelectionGesture::Mode::Lasso;
+        QColor wash = selectionColor;
+        wash.setAlpha(10);
         painter.setPen(solidPen);
-        painter.setBrush(QColor(0, 0, 200, 10));
+        painter.setBrush(wash);
         if (lasso && selection_.lassoPoints.size() >= 2U) {
             QPainterPath path;
             path.moveTo(selection_.lassoPoints.front());
