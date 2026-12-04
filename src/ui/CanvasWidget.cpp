@@ -7528,9 +7528,10 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         painter.drawEllipse(handleRect(SelectionRotateHandlePosition(frame)));
     }
     // PDF text highlight (App::PaintPdfTextSelection App.cpp:7818-7915):
-    // committed boxes paint translucent over the text; a pdf text drag paints
-    // the live range instead of the marquee.
-    const QColor pdfHighlight(64, 150, 255, 96);
+    // committed boxes paint the accent translucent over the text; a pdf text
+    // drag paints the live range instead of the marquee.
+    QColor pdfHighlight = selectionColor;
+    pdfHighlight.setAlpha(96);
     const QRectF widgetRect(rect());
     // A live PDF text drag has not committed its selection yet, so its page is
     // not in the controller's selection map; paint it in addition to the

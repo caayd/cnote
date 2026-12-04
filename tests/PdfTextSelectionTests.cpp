@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "shell/AppManager.h"
 #include "document/SelectionClipboardQt.h"
 #include "ui/CanvasWidget.h"
+#include "ui/ChromeStyleQt.h"
 
 namespace {
 
@@ -113,16 +115,19 @@ void SendMouse(
     QApplication::sendEvent(&widget, &event);
 }
 
-// Translucent blue highlight pixels over the white page are (64,150,255)@96.
+// Highlight pixels over the white page: the accent at alpha 96 blended over
+// white, within a rounding tolerance.
 int HighlightPixels(const QImage& image) {
+    const QColor accent = ui::ChromeColor(ui::Chrome().accent);
+    const auto expected = [](int channel) { return 255 + (((channel - 255) * 96) / 255); };
+    const int r = expected(accent.red());
+    const int g = expected(accent.green());
+    const int b = expected(accent.blue());
     int count = 0;
     for (int y = 0; y < image.height(); ++y) {
         for (int x = 0; x < image.width(); ++x) {
             const QRgb pixel = image.pixel(x, y);
-            const int r = qRed(pixel);
-            const int g = qGreen(pixel);
-            const int b = qBlue(pixel);
-            if (b > 170 && b >= r + 20 && g > r && g < b) {
+            if (std::abs(qRed(pixel) - r) <= 3 && std::abs(qGreen(pixel) - g) <= 3 && std::abs(qBlue(pixel) - b) <= 3) {
                 ++count;
             }
         }
@@ -169,6 +174,8 @@ int main(int argc, char** argv) {
     Check(document.PageCount() == 1U, "the pdf has one page");
     Check(document.PageAt(0).sourcePdfPageIndex >= 0, "page 0 is backed by a pdf source");
 
+    // A custom accent: the highlight must follow it, not a fixed colour.
+    ui::SetChromeTheme(cnote::settings::Theme::Dark, 0xFFFF6A00U);
     ui::CanvasWidget canvas(controller);
     canvas.SetPdfBackgroundProvider(controller.PdfBackground());
     canvas.resize(1200, 900);
