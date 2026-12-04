@@ -744,9 +744,9 @@ private:
     // Widget-space region covering one resolved glyph range's highlight fill,
     // clipped to the widget.
     [[nodiscard]] QRegion PdfTextRangeRegion(const PdfTextRange& range) const;
-    // The highlight fill rect of one PDF character box: the reference's
-    // 0.75 / scale padding clamped to the page, in widget pixels.  Shared by
-    // the overlay paint and the damage region so the two cannot drift.
+    // The highlight fill rect of one PDF character: its highlight cell
+    // clamped to the page, in widget pixels.  Shared by the overlay paint and
+    // the damage region so the two cannot drift.
     [[nodiscard]] static QRectF PdfTextGlyphRect(
         const CanvasPageView& view, const Page& page, const PdfTextCharBox& box);
     // Adds the highlight-fill rects of `boxes[first..last]` to `region`.

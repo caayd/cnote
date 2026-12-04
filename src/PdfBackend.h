@@ -15,12 +15,21 @@ namespace render {
 class PageRecolor;
 }  // namespace render
 
+// One PDF character, in top-down page points.  `left`..`bottom` is the glyph's
+// tight box (hit tests and drag ranges).  `highlight*` is the selection
+// highlight cell: the full line height, reaching halfway across the gap to
+// each neighbour on the line, padded at line ends; empty for whitespace PDFium
+// reports without extent.
 struct PdfTextCharBox {
     std::uint32_t unicode = 0;
     float left = 0.0f;
     float top = 0.0f;
     float right = 0.0f;
     float bottom = 0.0f;
+    float highlightLeft = 0.0f;
+    float highlightTop = 0.0f;
+    float highlightRight = 0.0f;
+    float highlightBottom = 0.0f;
 };
 
 // Top-down device-pixel rect in a full-page PDF raster (RenderPage's space).
