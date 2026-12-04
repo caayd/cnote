@@ -609,6 +609,60 @@ struct ExportPageScope {
     }
 };
 
+// Turns each char's loose box (stored in its highlight fields) into its
+// selection highlight cell.  Consecutive chars whose boxes share a line and
+// sit closer than a line height form one run: every cell in it takes the
+// run's full height, neighbours meet at the middle of the gap between their
+// glyphs, and the run's ends get a little padding.  A selected range then
+// paints as one even band per line.  Chars without a loose box keep an empty
+// cell; the neighbours' cells cover their gap.
+void LayOutHighlightCells(std::vector<PdfTextCharBox>& boxes, float pageWidth, float pageHeight) {
+    constexpr float kEndPaddingPerHeight = 0.15f;
+    const auto hasCell = [](const PdfTextCharBox& box) {
+        return box.highlightRight > box.highlightLeft && box.highlightBottom > box.highlightTop;
+    };
+    std::vector<std::size_t> run;
+    std::size_t index = 0;
+    while (index < boxes.size()) {
+        run.clear();
+        float top = 0.0f;
+        float bottom = 0.0f;
+        for (; index < boxes.size(); ++index) {
+            PdfTextCharBox& box = boxes[index];
+            if (!hasCell(box)) {
+                box.highlightLeft = box.highlightTop = box.highlightRight = box.highlightBottom = 0.0f;
+                continue;
+            }
+            if (!run.empty()) {
+                const PdfTextCharBox& previous = boxes[run.back()];
+                const float height = bottom - top;
+                const float overlap = std::min(bottom, box.highlightBottom) - std::max(top, box.highlightTop);
+                const float shorter = std::min(height, box.highlightBottom - box.highlightTop);
+                if (overlap < shorter * 0.5f || box.highlightLeft < previous.highlightLeft
+                    || box.highlightLeft - previous.highlightRight > height) {
+                    break;
+                }
+            }
+            top = run.empty() ? box.highlightTop : std::min(top, box.highlightTop);
+            bottom = run.empty() ? box.highlightBottom : std::max(bottom, box.highlightBottom);
+            run.push_back(index);
+        }
+        const float padding = kEndPaddingPerHeight * (bottom - top);
+        float cellLeft = run.empty() ? 0.0f : std::max(0.0f, boxes[run.front()].highlightLeft - padding);
+        for (std::size_t member = 0; member < run.size(); ++member) {
+            PdfTextCharBox& box = boxes[run[member]];
+            const float cellRight = member + 1U < run.size()
+                ? (box.highlightRight + boxes[run[member + 1U]].highlightLeft) * 0.5f
+                : std::min(pageWidth, box.highlightRight + padding);
+            box.highlightLeft = cellLeft;
+            box.highlightRight = std::max(cellLeft, cellRight);
+            box.highlightTop = std::max(0.0f, top);
+            box.highlightBottom = std::min(pageHeight, bottom);
+            cellLeft = box.highlightRight;
+        }
+    }
+}
+
 }  // namespace
 
 namespace {
@@ -1002,6 +1056,7 @@ std::optional<std::vector<PdfTextCharBox>> PdfiumBackend::ExtractTextCharBoxes(
     std::vector<PdfTextCharBox> boxes;
     if (textPage != nullptr) {
         const int characterCount = FPDFText_CountChars(textPage);
+        const float pageWidth = std::max(1.0f, FPDF_GetPageWidthF(pageHandle));
         const float pageHeight = std::max(1.0f, FPDF_GetPageHeightF(pageHandle));
         if (characterCount > 0) {
             boxes.reserve(static_cast<std::size_t>(characterCount));
@@ -1039,14 +1094,29 @@ std::optional<std::vector<PdfTextCharBox>> PdfiumBackend::ExtractTextCharBoxes(
                 continue;
             }
 
-            boxes.push_back({
-                unicode,
-                static_cast<float>(left),
-                static_cast<float>(pageHeight - top),
-                static_cast<float>(right),
-                static_cast<float>(pageHeight - bottom),
-            });
+            // The loose box spans the font's ascent to descent, so every char
+            // of a line has the same height; LayOutHighlightCells widens it
+            // into the char's highlight cell.
+            FS_RECTF loose {};
+            const bool hasLoose = FPDFText_GetLooseCharBox(textPage, characterIndex, &loose) != 0
+                && std::isfinite(loose.left) && std::isfinite(loose.right)
+                && std::isfinite(loose.top) && std::isfinite(loose.bottom);
+            PdfTextCharBox box {
+                .unicode = unicode,
+                .left = static_cast<float>(left),
+                .top = static_cast<float>(pageHeight - top),
+                .right = static_cast<float>(right),
+                .bottom = static_cast<float>(pageHeight - bottom),
+            };
+            if (hasLoose) {
+                box.highlightLeft = loose.left;
+                box.highlightTop = pageHeight - loose.top;
+                box.highlightRight = loose.right;
+                box.highlightBottom = pageHeight - loose.bottom;
+            }
+            boxes.push_back(box);
         }
+        LayOutHighlightCells(boxes, pageWidth, pageHeight);
 
         FPDFText_ClosePage(textPage);
     }

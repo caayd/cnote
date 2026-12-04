@@ -1540,15 +1540,19 @@ std::optional<std::vector<PdfTextCharBox>> QtDocumentController::ExtractPdfText(
     if (!boxes.has_value() || request.key.quarterTurns == 0) {
         return boxes;
     }
-    for (PdfTextCharBox& box : *boxes) {
+    const auto rotate = [&request](float& left, float& top, float& right, float& bottom) {
         const Vec2 tl = RotatePointQuarterTurn(
-            { box.left, box.top }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
+            { left, top }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
         const Vec2 br = RotatePointQuarterTurn(
-            { box.right, box.bottom }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
-        box.left = std::min(tl.x, br.x);
-        box.right = std::max(tl.x, br.x);
-        box.top = std::min(tl.y, br.y);
-        box.bottom = std::max(tl.y, br.y);
+            { right, bottom }, request.sourceWidth, request.sourceHeight, request.key.quarterTurns);
+        left = std::min(tl.x, br.x);
+        right = std::max(tl.x, br.x);
+        top = std::min(tl.y, br.y);
+        bottom = std::max(tl.y, br.y);
+    };
+    for (PdfTextCharBox& box : *boxes) {
+        rotate(box.left, box.top, box.right, box.bottom);
+        rotate(box.highlightLeft, box.highlightTop, box.highlightRight, box.highlightBottom);
     }
     return boxes;
 }

@@ -4904,12 +4904,12 @@ QRectF CanvasWidget::PdfTextGlyphRect(
     if (!view.valid || view.scale <= 0.0f) {
         return {};
     }
-    // The reference's 0.75 / scale padding, clamped to the page.
-    const float padding = 0.75f / view.scale;
-    const float left = std::max(0.0f, box.left - padding);
-    const float top = std::max(0.0f, box.top - padding);
-    const float right = std::min(page.width, box.right + padding);
-    const float bottom = std::min(page.height, box.bottom + padding);
+    // The cell is laid out in page points (PdfiumBackend::ExtractTextCharBoxes),
+    // clamped to the page.
+    const float left = std::max(0.0f, box.highlightLeft);
+    const float top = std::max(0.0f, box.highlightTop);
+    const float right = std::min(page.width, box.highlightRight);
+    const float bottom = std::min(page.height, box.highlightBottom);
     if (right <= left || bottom <= top) {
         return {};
     }
@@ -7559,7 +7559,8 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         paintedSelectionDirty_ += view.rect.toAlignedRect().intersected(rect());
         const Document& document = controller_.DocumentRef();
         const Page& page = document.PageAt(pageIndex);
-        // Padding shrinks with zoom like the reference's 0.75 / scale; the
+        // Neighbouring cells share their edges; painted unantialiased they
+        // tile into one band per line, without seams or doubled alpha.  The
         // damage region uses the same rect helper as this fill.
         const auto paintBox = [&](const PdfTextCharBox& box) {
             const QRectF rect = PdfTextGlyphRect(view, page, box);
@@ -7567,7 +7568,6 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
                 painter.fillRect(rect, pdfHighlight);
             }
         };
-
         if (hasCommitted) {
             for (const PdfTextCharBox& box : selection.pdfText) {
                 paintBox(box);
@@ -7589,12 +7589,14 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
             paintBox(boxes[index]);
         }
     };
+    painter.setRenderHint(QPainter::Antialiasing, false);
     for (const auto& entry : selections) {
         paintPdfPage(entry.first);
     }
     if (hasLivePdfPage && selections.find(livePdfPage) == selections.end()) {
         paintPdfPage(livePdfPage);
     }
+    painter.setRenderHint(QPainter::Antialiasing, true);
 
     // Live marquee / lasso, Excalidraw's selection box: a solid 1 px outline
     // over a faint wash of the accent.  A pdf text drag suppresses it entirely
