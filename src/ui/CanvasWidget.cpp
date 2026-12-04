@@ -7528,8 +7528,11 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         painter.drawEllipse(handleRect(SelectionRotateHandlePosition(frame)));
     }
     // PDF text highlight (App::PaintPdfTextSelection App.cpp:7818-7915):
-    // committed boxes paint the accent translucent over the text; a pdf text
-    // drag paints the live range instead of the marquee.
+    // committed boxes paint the accent translucent; a pdf text drag paints the
+    // live range instead of the marquee.  The text is baked into the page
+    // raster, so the fill blends to sit behind it: multiply on light paper
+    // tints the paper and leaves dark ink as it is, screen does the same for
+    // light ink on dark paper.
     QColor pdfHighlight = selectionColor;
     pdfHighlight.setAlpha(96);
     const QRectF widgetRect(rect());
@@ -7559,6 +7562,10 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         paintedSelectionDirty_ += view.rect.toAlignedRect().intersected(rect());
         const Document& document = controller_.DocumentRef();
         const Page& page = document.PageAt(pageIndex);
+        // PDF pages are white paper, recoloured when dark pages apply.
+        const QColor paper = QColor::fromRgba(DisplayColorsFor(pageIndex).Background(0xFFFFFFFFU));
+        painter.setCompositionMode(paper.lightnessF() >= 0.5
+            ? QPainter::CompositionMode_Multiply : QPainter::CompositionMode_Screen);
         // Neighbouring cells share their edges; painted unantialiased they
         // tile into one band per line, without seams or doubled alpha.  The
         // damage region uses the same rect helper as this fill.
@@ -7597,6 +7604,7 @@ void CanvasWidget::PaintSelectionOverlay(QPainter& painter) {
         paintPdfPage(livePdfPage);
     }
     painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
     // Live marquee / lasso, Excalidraw's selection box: a solid 1 px outline
     // over a faint wash of the accent.  A pdf text drag suppresses it entirely
