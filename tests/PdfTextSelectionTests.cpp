@@ -239,8 +239,21 @@ int main(int argc, char** argv) {
               && selection.images.empty() && selection.latexes.empty(),
           "pdf text selection carries no object indices");
 
-    const int committedPixels = HighlightPixels(canvas.grab().toImage());
+    const QImage committedImage = canvas.grab().toImage();
+    const int committedPixels = HighlightPixels(committedImage);
     Check(committedPixels > 0, "the committed selection paints the highlight");
+    // The highlight sits behind the baked text: with every char selected, the
+    // glyphs' cores stay black instead of taking the accent's tint.
+    int darkest = 255;
+    const QRect pageRect = view.rect.toAlignedRect().intersected(committedImage.rect());
+    for (int y = pageRect.top(); y <= pageRect.bottom(); ++y) {
+        for (int x = pageRect.left(); x <= pageRect.right(); ++x) {
+            const QRgb pixel = committedImage.pixel(x, y);
+            darkest = std::min(darkest, std::max({ qRed(pixel), qGreen(pixel), qBlue(pixel) }));
+        }
+    }
+    std::printf("HIGHLIGHTED-TEXT darkest=%d\n", darkest);
+    Check(darkest <= 16, "highlighted text stays black (the highlight paints behind it)");
 
     // Copy path: the selected text assembles in document order with a line
     // break between the two lines.
