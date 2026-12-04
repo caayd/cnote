@@ -22,6 +22,7 @@
 #include "latex/LatexEngine.h"
 #include "text/InlineMathQt.h"
 #include "text/TextEditingQt.h"
+#include "ui/ChromeStyleQt.h"
 
 namespace cnote::ui {
 
@@ -190,6 +191,12 @@ void InlineMathTextEdit::LoadPageText(const PageText& text, float displayScale) 
     // page that is invisible.  Fall back to the object's colour instead.
     QPalette textPalette = palette();
     textPalette.setColor(QPalette::Text, QColor::fromRgba(text.color));
+    // Selected text takes the app accent instead of the system highlight,
+    // with white or black text, whichever reads on it.
+    const QColor accent = ChromeColor(Chrome().accent);
+    const double luminance = (0.2126 * accent.redF()) + (0.7152 * accent.greenF()) + (0.0722 * accent.blueF());
+    textPalette.setColor(QPalette::Highlight, accent);
+    textPalette.setColor(QPalette::HighlightedText, luminance > 0.55 ? QColor(Qt::black) : QColor(Qt::white));
     setPalette(textPalette);
     const PageText normalized = text::NormalizeCommittedText(text);
     const auto end = static_cast<std::uint32_t>(normalized.content.size());
