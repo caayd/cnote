@@ -16,7 +16,8 @@ namespace cnote {
 // stroke is drawn with, and a stroke nothing fits well is left alone.
 //
 // Open strokes are tested as a line, a one-stroke arrow (shaft, one barb,
-// back to the tip, the other barb) or a curly brace.  Closed strokes are
+// back to the tip, the other barb; the shaft straight, a circular arc or an
+// elbow of right-angle bends) or a curly brace.  Closed strokes are
 // tested as an ellipse and as a polygon of 3 or 4 corners; the lower error
 // wins.  An outline with more corners is only ever an ellipse, so a lumpy
 // oval never snaps to a many-sided polygon.

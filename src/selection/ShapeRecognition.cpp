@@ -29,8 +29,10 @@ constexpr float kLineMinSpan = 0.85f;
 // the stroke's bounding-box diagonal.
 constexpr float kOutlineMeanError = 0.03f;
 constexpr float kOutlineMaxError = 0.10f;
-// Douglas-Peucker tolerance for corner finding, relative to the diagonal.
+// Douglas-Peucker tolerance for corner finding, relative to the diagonal.  An
+// arrow's barbs run back along its shaft, so its corners are found finer.
 constexpr float kCornerTolerance = 0.05f;
+constexpr float kArrowCornerTolerance = 0.02f;
 // A vertex that turns the outline by less than this is not a corner, and on
 // a closed outline two corners closer than this fraction of the perimeter are
 // one rounded corner.
@@ -46,11 +48,19 @@ constexpr float kSquareSideRatio = 0.9f;
 // Constrained (Shift) triangles: equilateral when every angle is this close
 // to 60 degrees.
 constexpr float kEquilateralTolerance = 15.0f * kDegrees;
-// Arrow head: barb angle against the shaft and barb length relative to it.
+// Arrow head: barb angle against the shaft's end and barb length relative to
+// the shaft's extent (its bounding-box diagonal: its length when straight).
 constexpr float kMinBarbAngle = 10.0f * kDegrees;
 constexpr float kMaxBarbAngle = 80.0f * kDegrees;
 constexpr float kMinBarbRatio = 0.05f;
 constexpr float kMaxBarbRatio = 0.6f;
+// Arrow shaft: the fewest samples it spans.  An elbow shaft has at most
+// kMaxElbowSegments segments meeting within kElbowTurnTolerance of a right
+// angle; a curved one sweeps an arc of at most kMaxArcSweep.
+constexpr std::size_t kMinShaftSamples = 8;
+constexpr std::size_t kMaxElbowSegments = 4;
+constexpr float kElbowTurnTolerance = 25.0f * kDegrees;
+constexpr float kMaxArcSweep = 1.5f * kPi;
 // Curly brace, measured against the chord between the stroke's ends.  The
 // tip is a sharp outward point (it turns the stroke by at least
 // kMinBraceTipTurn and lies farther from the chord than the samples either
@@ -302,6 +312,31 @@ float AxisSnapDelta(float angle, float period, float offset) {
     return std::abs(target - angle) <= kAxisSnapAngle ? target - angle : 0.0f;
 }
 
+// The mean direction of the edges between `vertices` modulo 90 degrees, each
+// weighted by its length (averaged on the 4x angle circle), snapped to the
+// axes when near them.
+float RightAngleOrientation(std::span<const Vec2> vertices, bool closed) {
+    Vec2 sum {};
+    const std::size_t edges = closed ? vertices.size() : vertices.size() - 1U;
+    for (std::size_t index = 0; index < edges; ++index) {
+        const Vec2 side = Sub(vertices[(index + 1U) % vertices.size()], vertices[index]);
+        const float angle = 4.0f * std::atan2(side.y, side.x);
+        sum = Add(sum, Scale(Vec2 { std::cos(angle), std::sin(angle) }, Length(side)));
+    }
+    const float orientation = 0.25f * std::atan2(sum.y, sum.x);
+    return orientation + AxisSnapDelta(orientation, 0.5f * kPi, 0.0f);
+}
+
+// Appends the arc of `radius` about `center` from angle `from` to `to`
+// (either direction), subdivided at kOutlineSpacing; `out` ends at its start.
+void AppendArc(std::vector<Vec2>& out, Vec2 center, float radius, float from, float to) {
+    const int steps = std::max(1, static_cast<int>(std::ceil(radius * std::abs(to - from) / kOutlineSpacing)));
+    for (int step = 1; step <= steps; ++step) {
+        const float angle = from + ((to - from) * static_cast<float>(step) / static_cast<float>(steps));
+        out.push_back(Add(center, Scale(Vec2 { std::cos(angle), std::sin(angle) }, radius)));
+    }
+}
+
 // ---------------------------------------------------------------- open -----
 
 std::optional<RecognizedShape> FitStraightLine(std::span<const Vec2> samples, float length) {
@@ -327,40 +362,209 @@ std::optional<RecognizedShape> FitStraightLine(std::span<const Vec2> samples, fl
     return shape;
 }
 
-// One-stroke arrow: tail, tip, first barb, back to the tip, second barb.
-std::optional<RecognizedShape> FitArrow(std::span<const Vec2> samples, float diagonal) {
-    std::vector<std::size_t> corners { 0U };
-    Simplify(samples, 0U, samples.size() - 1U, kCornerTolerance * diagonal, corners);
-    corners.push_back(samples.size() - 1U);
-    DropWeakCorners(samples, corners, false);
-    if (corners.size() != 5U) {
+// An arrow's shaft fitted to the samples from its tail to its tip.
+struct Shaft {
+    std::vector<Vec2> points;  // tail to tip, subdivided
+    Vec2 heading {};           // unit direction the shaft arrives at the tip in
+    FitError error;
+};
+
+// A straight shaft: tail to tip, when no sample strays from that segment by
+// more than a line may.
+std::optional<Shaft> StraightShaft(std::span<const Vec2> drawn) {
+    const Vec2 tail = drawn.front();
+    const Vec2 tip = drawn.back();
+    const std::array<Vec2, 2> segment { tail, tip };
+    const FitError error = PolylineError(drawn, segment);
+    if (error.max > kLineMaxDeviation * Distance(tail, tip)) {
         return std::nullopt;
     }
-    std::array<Vec2, 5> v {};
-    for (std::size_t index = 0; index < v.size(); ++index) {
-        v[index] = samples[corners[index]];
+    Shaft shaft { { tail }, Normalized(Sub(tip, tail)), error };
+    AppendEdge(shaft.points, tail, tip);
+    return shaft;
+}
+
+// An elbow shaft: segments meeting at right angles, squared to their mean
+// orientation (level when near the axes).  Each segment keeps the mean
+// offset of the middle 60% of its samples; the ends keep the drawn tail and
+// tip's positions along their segments.
+std::optional<Shaft> ElbowShaft(std::span<const Vec2> drawn, float diagonal) {
+    std::vector<std::size_t> corners { 0U };
+    Simplify(drawn, 0U, drawn.size() - 1U, kCornerTolerance * diagonal, corners);
+    corners.push_back(drawn.size() - 1U);
+    DropWeakCorners(drawn, corners, false);
+    const std::size_t segments = corners.size() - 1U;
+    if (segments < 2U || segments > kMaxElbowSegments) {
+        return std::nullopt;
     }
-    const Vec2 tail = v[0];
-    const Vec2 tip = v[1];
-    const float shaft = Distance(tail, tip);
-    const Vec2 back = Normalized(Sub(tail, tip));
-    const Vec2 barb1 = Sub(v[2], tip);
-    const Vec2 barb2 = Sub(v[4], v[3]);
+    std::vector<Vec2> vertices;
+    vertices.reserve(corners.size());
+    for (const std::size_t corner : corners) {
+        vertices.push_back(drawn[corner]);
+    }
+    for (std::size_t index = 1; index < segments; ++index) {
+        const float turn = AngleBetween(Sub(vertices[index], vertices[index - 1U]),
+            Sub(vertices[index + 1U], vertices[index]));
+        if (std::abs(turn - (0.5f * kPi)) > kElbowTurnTolerance) {
+            return std::nullopt;
+        }
+    }
+
+    // Segments alternate between the frame's axes, starting with the one
+    // nearer the first drawn segment.
+    const float orientation = RightAngleOrientation(vertices, false);
+    const Vec2 u { std::cos(orientation), std::sin(orientation) };
+    const Vec2 v { -u.y, u.x };
+    const Vec2 first = Sub(vertices[1], vertices[0]);
+    const bool firstAlongU = std::abs(Dot(first, u)) >= std::abs(Dot(first, v));
+    const auto axisOf = [&](std::size_t segment) { return firstAlongU == (segment % 2U == 0U) ? u : v; };
+    const auto crossOf = [&](std::size_t segment) { return firstAlongU == (segment % 2U == 0U) ? v : u; };
+    std::vector<float> offsets(segments);
+    for (std::size_t segment = 0; segment < segments; ++segment) {
+        const std::size_t begin = corners[segment];
+        const std::size_t trim = (corners[segment + 1U] - begin) / 5U;
+        const std::size_t end = corners[segment + 1U] - trim;
+        float sum = 0.0f;
+        for (std::size_t index = begin + trim; index <= end; ++index) {
+            sum += Dot(drawn[index], crossOf(segment));
+        }
+        offsets[segment] = sum / static_cast<float>(end - begin - trim + 1U);
+    }
+    // A bend lies on both of its segments: its coordinate along one is the
+    // other's offset.
+    const std::size_t last = segments - 1U;
+    std::vector<Vec2> squared;
+    squared.reserve(corners.size());
+    squared.push_back(Add(Scale(axisOf(0U), Dot(drawn.front(), axisOf(0U))), Scale(crossOf(0U), offsets[0])));
+    for (std::size_t segment = 0; segment < last; ++segment) {
+        squared.push_back(Add(Scale(axisOf(segment), offsets[segment + 1U]), Scale(crossOf(segment), offsets[segment])));
+    }
+    squared.push_back(Add(Scale(axisOf(last), Dot(drawn.back(), axisOf(last))), Scale(crossOf(last), offsets[last])));
+    // Every squared segment runs the way its drawn one does.
+    for (std::size_t segment = 0; segment < segments; ++segment) {
+        if (Dot(Sub(squared[segment + 1U], squared[segment]), Sub(vertices[segment + 1U], vertices[segment])) <= 0.0f) {
+            return std::nullopt;
+        }
+    }
+
+    Shaft shaft { { squared.front() }, Normalized(Sub(squared.back(), squared[last])), PolylineError(drawn, squared) };
+    for (std::size_t index = 1; index < squared.size(); ++index) {
+        AppendEdge(shaft.points, squared[index - 1U], squared[index]);
+    }
+    return shaft;
+}
+
+// A curved shaft: the circular arc through the drawn tail and tip that best
+// fits the samples between them (an algebraic circle fit constrained to both
+// ends), bowing out on the side they lie.
+std::optional<Shaft> ArcShaft(std::span<const Vec2> drawn) {
+    const Vec2 tail = drawn.front();
+    const Vec2 tip = drawn.back();
+    const float chord = Distance(tail, tip);
+    if (chord < kMinStrokeLength) {
+        return std::nullopt;
+    }
+    // In the chord frame (x along it from its middle, y square to it) the
+    // circles through both ends are x^2 + y^2 + e y - half^2 = 0; least
+    // squares on e puts the center at y = sum(q y) / (2 sum(y^2)), with q
+    // = x^2 + y^2 - half^2.
+    const Vec2 middle = Lerp(tail, tip, 0.5f);
+    const Vec2 along = Scale(Sub(tip, tail), 1.0f / chord);
+    const Vec2 normal { -along.y, along.x };
+    const float half = 0.5f * chord;
+    float qy = 0.0f, yy = 0.0f, bow = 0.0f;
+    for (const Vec2 sample : drawn) {
+        const Vec2 d = Sub(sample, middle);
+        const float x = Dot(d, along);
+        const float y = Dot(d, normal);
+        qy += ((x * x) + (y * y) - (half * half)) * y;
+        yy += y * y;
+        bow += y;
+    }
+    if (yy <= 0.0f) {
+        return std::nullopt;
+    }
+    const float offset = qy / (2.0f * yy);
+    const Vec2 center = Add(middle, Scale(normal, offset));
+    const float radius = std::sqrt((half * half) + (offset * offset));
+    const float from = std::atan2(tail.y - center.y, tail.x - center.x);
+    const float to = std::atan2(tip.y - center.y, tip.x - center.x);
+    float sweep = std::remainder(to - from, 2.0f * kPi);
+    const float middleAngle = from + (0.5f * sweep);
+    const Vec2 arcMiddle = Add(center, Scale(Vec2 { std::cos(middleAngle), std::sin(middleAngle) }, radius));
+    if (Dot(Sub(arcMiddle, middle), normal) * bow < 0.0f) {
+        sweep -= std::copysign(2.0f * kPi, sweep);
+    }
+    if (std::abs(sweep) > kMaxArcSweep) {
+        return std::nullopt;
+    }
+
+    Shaft shaft { { tail }, {}, {} };
+    AppendArc(shaft.points, center, radius, from, from + sweep);
+    shaft.points.back() = tip;
+    shaft.heading = Rotate(Vec2 { std::cos(to), std::sin(to) }, std::copysign(0.5f * kPi, sweep));
+    shaft.error = PolylineError(drawn, shaft.points);
+    return shaft;
+}
+
+// One-stroke arrow: the shaft from the tail to the tip, then the head: the
+// first barb, back to the tip, the second barb.  The shaft is straight, an
+// elbow of right-angle bends or a circular arc, whichever fits; the head
+// points along the shaft's end.
+std::optional<RecognizedShape> FitArrow(std::span<const Vec2> samples, float diagonal) {
+    std::vector<std::size_t> corners { 0U };
+    Simplify(samples, 0U, samples.size() - 1U, kArrowCornerTolerance * diagonal, corners);
+    corners.push_back(samples.size() - 1U);
+    DropWeakCorners(samples, corners, false);
+    if (corners.size() < 5U) {
+        return std::nullopt;
+    }
+    const std::size_t head = corners.size() - 4U;
+    const std::size_t tipIndex = corners[head];
+    if (tipIndex + 1U < kMinShaftSamples) {
+        return std::nullopt;
+    }
+    const std::span<const Vec2> drawnShaft = samples.first(tipIndex + 1U);
+    const std::span<const Vec2> drawnHead = samples.subspan(tipIndex);
+    std::optional<Shaft> shaft = StraightShaft(drawnShaft);
+    if (!shaft.has_value()) {
+        std::optional<Shaft> elbow = ElbowShaft(drawnShaft, diagonal);
+        std::optional<Shaft> arc = ArcShaft(drawnShaft);
+        shaft = elbow.has_value() && (!arc.has_value() || elbow->error.mean <= arc->error.mean) ? std::move(elbow)
+                                                                                                : std::move(arc);
+    }
+    if (!shaft.has_value()) {
+        return std::nullopt;
+    }
+
+    const std::array<Vec2, 4> v { samples[tipIndex], samples[corners[head + 1U]], samples[corners[head + 2U]],
+        samples[corners[head + 3U]] };
+    const float shaftExtent = Diagonal(shaft->points);
+    const Vec2 back = Scale(shaft->heading, -1.0f);
+    const Vec2 barb1 = Sub(v[1], v[0]);
+    const Vec2 barb2 = Sub(v[3], v[2]);
     const float length1 = Length(barb1);
     const float length2 = Length(barb2);
     const float angle1 = AngleBetween(back, barb1);
     const float angle2 = AngleBetween(back, barb2);
     const float side1 = Cross(back, barb1);
     const float side2 = Cross(back, barb2);
-    const auto barbFits = [shaft](float length, float angle) {
-        return length >= kMinBarbRatio * shaft && length <= kMaxBarbRatio * shaft
+    const auto barbFits = [shaftExtent](float length, float angle) {
+        return length >= kMinBarbRatio * shaftExtent && length <= kMaxBarbRatio * shaftExtent
             && angle >= kMinBarbAngle && angle <= kMaxBarbAngle;
     };
     if (!barbFits(length1, angle1) || !barbFits(length2, angle2) || (side1 > 0.0f) == (side2 > 0.0f)
-        || Distance(v[3], tip) > 0.5f * (length1 + length2) * 0.5f) {
+        || Distance(v[2], v[0]) > 0.5f * (length1 + length2) * 0.5f) {
         return std::nullopt;
     }
-    if (!Acceptable(PolylineError(samples, v), diagonal)) {
+    const FitError headError = PolylineError(drawnHead, v);
+    const FitError error {
+        ((shaft->error.mean * static_cast<float>(drawnShaft.size()))
+            + (headError.mean * static_cast<float>(drawnHead.size())))
+            / static_cast<float>(drawnShaft.size() + drawnHead.size()),
+        std::max(shaft->error.max, headError.max),
+    };
+    if (!Acceptable(error, diagonal)) {
         return std::nullopt;
     }
 
@@ -369,24 +573,14 @@ std::optional<RecognizedShape> FitArrow(std::span<const Vec2> samples, float dia
     const float angle = 0.5f * (angle1 + angle2);
     const float length = 0.5f * (length1 + length2);
     const float turn = side1 > 0.0f ? angle : -angle;
+    const Vec2 tip = shaft->points.back();
     const Vec2 first = Add(tip, Scale(Rotate(back, turn), length));
     const Vec2 second = Add(tip, Scale(Rotate(back, -turn), length));
-    RecognizedShape shape { RecognizedShapeKind::Arrow, { tail } };
-    AppendEdge(shape.points, tail, tip);
+    RecognizedShape shape { RecognizedShapeKind::Arrow, std::move(shaft->points) };
     AppendEdge(shape.points, tip, first);
     AppendEdge(shape.points, first, tip);
     AppendEdge(shape.points, tip, second);
     return shape;
-}
-
-// Appends the arc of `radius` about `center` from angle `from` to `to`
-// (either direction), subdivided at kOutlineSpacing; `out` ends at its start.
-void AppendArc(std::vector<Vec2>& out, Vec2 center, float radius, float from, float to) {
-    const int steps = std::max(1, static_cast<int>(std::ceil(radius * std::abs(to - from) / kOutlineSpacing)));
-    for (int step = 1; step <= steps; ++step) {
-        const float angle = from + ((to - from) * static_cast<float>(step) / static_cast<float>(steps));
-        out.push_back(Add(center, Scale(Vec2 { std::cos(angle), std::sin(angle) }, radius)));
-    }
 }
 
 // The brace from `start` to `end` with its tip `depth` off the chord's middle
@@ -589,18 +783,12 @@ std::optional<Candidate> FitEllipse(std::span<const Vec2> samples, float diagona
 // Four corners become an exact rectangle: the sides' mean orientation and the
 // corners' mean extents.
 std::vector<Vec2> SnapRectangle(std::span<const Vec2> corners) {
-    // Side directions modulo 90 degrees, averaged on the 4x angle circle.
-    Vec2 sum {};
     Vec2 center {};
     for (std::size_t index = 0; index < 4U; ++index) {
-        const Vec2 side = Sub(corners[(index + 1U) % 4U], corners[index]);
-        const float angle = 4.0f * std::atan2(side.y, side.x);
-        sum = Add(sum, Scale(Vec2 { std::cos(angle), std::sin(angle) }, Length(side)));
         center = Add(center, corners[index]);
     }
     center = Scale(center, 0.25f);
-    float orientation = 0.25f * std::atan2(sum.y, sum.x);
-    orientation += AxisSnapDelta(orientation, 0.5f * kPi, 0.0f);
+    const float orientation = RightAngleOrientation(corners, true);
     const Vec2 u { std::cos(orientation), std::sin(orientation) };
     const Vec2 v { -u.y, u.x };
     std::array<float, 4> alongU {};
@@ -798,7 +986,8 @@ std::optional<RecognizedShape> RecognizeShape(const std::vector<Vec2>& points, b
         if (polygon.has_value()) {
             return std::move(polygon->shape);
         }
-        return std::nullopt;
+        // No closed shape fits: the stroke may still be an open one that
+        // ends near itself, like a short arrow whose barb ends by its shaft.
     }
 
     // A shallow brace is also nearly straight, so it is tested first; its

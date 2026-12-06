@@ -104,6 +104,22 @@ std::vector<Vec2> Polyline(const std::vector<Vec2>& vertices) {
     return points;
 }
 
+// `shaft` with a one-stroke head at its end: out to one barb, back to the
+// tip, out to the other, each 26 units long at 30 degrees off the shaft.
+std::vector<Vec2> WithHead(std::vector<Vec2> shaft) {
+    const Vec2 tip = shaft.back();
+    const Vec2 before = shaft[shaft.size() - 6U];
+    const float length = Distance(tip, before);
+    const Vec2 back { (before.x - tip.x) / length, (before.y - tip.y) / length };
+    const auto barb = [&](float angle) {
+        return Vec2 { tip.x + (26.0f * ((back.x * std::cos(angle)) - (back.y * std::sin(angle)))),
+            tip.y + (26.0f * ((back.x * std::sin(angle)) + (back.y * std::cos(angle)))) };
+    };
+    const std::vector<Vec2> head = Polyline({ tip, barb(kPi / 6.0f), tip, barb(-kPi / 6.0f) });
+    shaft.insert(shaft.end(), head.begin() + 1, head.end());
+    return shaft;
+}
+
 // An elliptical arc from `start` sweeping `sweep` radians.
 std::vector<Vec2> Arc(Vec2 center, float a, float b, float rotation, float start, float sweep) {
     std::vector<Vec2> points;
@@ -394,6 +410,63 @@ int main() {
         }
         Check(reachesTip && Distance(arrow->points.front(), { 100.0f, 400.0f }) < 4.0f,
             "the arrow starts at the tail and reaches the tip");
+    }
+
+    // Curved shafts snap to a circular arc, the head along its end.
+    const Vec2 arcCenter { 250.0f, 450.0f };
+    const std::vector<Vec2> curvedShaft = Arc(arcCenter, 150.0f, 150.0f, 0.0f, kPi, 0.6f * kPi);
+    CheckEverySeed("an arrow with a curved shaft is an arrow", RecognizedShapeKind::Arrow, WithHead(curvedShaft), 1.0f);
+    CheckEverySeed("an arrow curving the other way is an arrow", RecognizedShapeKind::Arrow,
+        WithHead(Arc(arcCenter, 100.0f, 100.0f, 0.0f, 0.3f * kPi, -0.8f * kPi)), 1.0f);
+    // Its second barb ends by the shaft, so the stroke nearly closes a loop.
+    CheckEverySeed("a short, tightly curved arrow is an arrow", RecognizedShapeKind::Arrow,
+        WithHead(Arc(arcCenter, 60.0f, 60.0f, 0.0f, 0.0f, 0.5f * kPi)), 1.0f);
+    {
+        const std::optional<RecognizedShape> arrow = RecognizeShape(HandDrawn(WithHead(curvedShaft), 1.0f, 5U));
+        const Vec2 arcMiddle { arcCenter.x + (150.0f * std::cos(1.3f * kPi)), arcCenter.y + (150.0f * std::sin(1.3f * kPi)) };
+        bool onArc = Is(arrow, RecognizedShapeKind::Arrow) && Distance(arrow->points.front(), curvedShaft.front()) < 4.0f;
+        bool reachesMiddle = false;
+        for (const Vec2 p : onArc ? arrow->points : std::vector<Vec2> {}) {
+            onArc = onArc && (std::abs(Distance(p, arcCenter) - 150.0f) < 4.0f || Distance(p, curvedShaft.back()) < 30.0f);
+            reachesMiddle = reachesMiddle || Distance(p, arcMiddle) < 3.0f;
+        }
+        Check(onArc && reachesMiddle, "the curved arrow's shaft follows the drawn arc");
+    }
+
+    // Elbow shafts snap to level and upright segments.
+    const std::vector<Vec2> elbowShaft = Polyline({ { 100.0f, 150.0f }, { 260.0f, 152.0f }, { 258.0f, 300.0f } });
+    CheckEverySeed("an arrow bent at a right angle is an arrow", RecognizedShapeKind::Arrow, WithHead(elbowShaft), 1.0f);
+    CheckEverySeed("an arrow bent twice is an arrow", RecognizedShapeKind::Arrow,
+        WithHead(Polyline({ { 100.0f, 300.0f }, { 200.0f, 300.0f }, { 200.0f, 420.0f }, { 330.0f, 420.0f } })), 1.0f);
+    {
+        // The bend shares the tail's y, and the shaft runs straight down from it.
+        const std::optional<RecognizedShape> arrow = RecognizeShape(HandDrawn(WithHead(elbowShaft), 1.0f, 6U));
+        bool square = false;
+        if (Is(arrow, RecognizedShapeKind::Arrow)) {
+            Vec2 bend = arrow->points.front();
+            for (const Vec2 p : arrow->points) {
+                bend = Distance(p, { 260.0f, 150.0f }) < Distance(bend, { 260.0f, 150.0f }) ? p : bend;
+            }
+            int upright = 0;
+            for (const Vec2 p : arrow->points) {
+                upright += std::abs(p.x - bend.x) < 0.01f && p.y > bend.y + 10.0f ? 1 : 0;
+            }
+            square = Distance(bend, { 260.0f, 150.0f }) < 5.0f && std::abs(bend.y - arrow->points.front().y) < 0.01f
+                && upright >= 80;
+        }
+        Check(square, "the elbow arrow's shaft snaps level and upright");
+    }
+    {
+        // An S-shaped shaft is neither an arc nor an elbow.
+        std::vector<Vec2> wave = Arc({ 200.0f, 300.0f }, 60.0f, 60.0f, 0.0f, kPi, -kPi);
+        const std::vector<Vec2> second = Arc({ 320.0f, 300.0f }, 60.0f, 60.0f, 0.0f, kPi, kPi);
+        wave.insert(wave.end(), second.begin() + 1, second.end());
+        int arrows = 0;
+        for (int seed = 1; seed <= kSeeds; ++seed) {
+            arrows += Is(RecognizeShape(HandDrawn(WithHead(wave), 1.0f, static_cast<std::uint32_t>(seed))),
+                RecognizedShapeKind::Arrow) ? 1 : 0;
+        }
+        Check(arrows == 0, "an S-shaped arrow is left alone: " + std::to_string(arrows) + "/" + std::to_string(kSeeds));
     }
 
     // --- braces -------------------------------------------------------------
