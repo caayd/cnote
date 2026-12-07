@@ -15,15 +15,14 @@ namespace cnote::ui {
 
 // Portable selection/geometry math for the Qt canvas (plan steps 5.2/5.3).
 //
-// Direct port of the pure-math half of src/selection/Geometry.cpp, which is
-// bound to App/POINT/RECT (UiUtil.h includes <windows.h>) and therefore cannot
-// be linked into the Qt target.  Every function cites the legacy function it
-// ports and the formulas match it exactly; the Windows-only
-// tests/SelectionMathTests.cpp compares against the legacy implementation
-// directly.  The math is header-only so the canvas target does not need another
-// translation unit in its source list.
+// Port of the pure-math half of the legacy Win32 frontend's
+// src/selection/Geometry.cpp (deleted in the Qt cutover).  Every function cites
+// the legacy function it ports and the formulas match it exactly;
+// tests/SelectionMathTests.cpp checks them against a frozen table captured from
+// that implementation.  The math is header-only so the canvas target does not
+// need another translation unit in its source list.
 //
-// Reference constants, all 96-DPI logical values (Geometry.cpp:23-27).
+// Reference constants, all 96-DPI logical values (from the legacy Geometry.cpp).
 inline constexpr int kSelectionHandleHalfDip = 4;
 inline constexpr float kSelectionHandleHitRadiusDip = 11.0f;
 inline constexpr float kSelectionRotateOffsetDip = 18.0f;

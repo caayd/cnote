@@ -1,10 +1,10 @@
 // Deterministic tests for the portable selection math (plan steps 5.2/5.3).
 //
-// The ported functions exist because src/selection/Geometry.cpp is bound to
-// App/POINT/RECT and cannot be linked into the Qt target.  Every case is
-// compared against the frozen table below, whose values were captured from that
-// reference implementation (printed with --print-frozen), so the expectations
-// come from the reference implementation rather than from a re-derivation.
+// The functions are a port of the legacy Win32 frontend's
+// src/selection/Geometry.cpp (since deleted).  Every case is compared against
+// the frozen table below, whose values were captured from that implementation,
+// so the expectations come from the reference rather than from a re-derivation.
+// --print-frozen prints the table from the current port.
 
 #include <cmath>
 #include <cstdio>
@@ -95,8 +95,7 @@ struct Case {
     double value = 0.0;   // 0/1 for predicates, page units otherwise
 };
 
-// Frozen expectations captured from the reference implementation (see
-// --print-frozen).
+// Frozen expectations captured from the legacy reference implementation.
 const Case kFrozenCases[] = {
     { "stroke.bounds.minX", 10.0 },
     { "stroke.bounds.minY", 10.0 },
