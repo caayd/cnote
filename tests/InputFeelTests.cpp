@@ -72,6 +72,8 @@
 #include "ui/SelectionMath.h"
 
 #if defined(Q_OS_WIN)
+#include <windows.h>
+
 #include "platform/windows/PrecisionTouchpadQt.h"
 #endif
 
@@ -1005,6 +1007,20 @@ void ViewportNoOpsAreSilent(ui::CanvasWidget& canvas) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#if defined(Q_OS_WIN)
+    // The cadence checks need Qt's 1 ms precise timers.  Windows 11 may run
+    // the timers of a process with no visible window at the default 15.6 ms
+    // resolution, and this offscreen test has none, so whether they got 1 ms
+    // depended on whether another process had raised the system resolution.
+    // Opt out so the requested resolution is always honored.  Windows builds
+    // without this throttling reject the request, which changes nothing there.
+    PROCESS_POWER_THROTTLING_STATE throttling {};
+    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    throttling.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    throttling.StateMask = 0;
+    static_cast<void>(
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling)));
+#endif
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
