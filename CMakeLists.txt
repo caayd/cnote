@@ -882,10 +882,9 @@ set_tests_properties(scratch_out PROPERTIES TIMEOUT 60)
 
 
 # --- Portable selection math (plan steps 5.2/5.3) ----------------------------
-# src/selection/Geometry.cpp is bound to App/POINT/RECT and cannot be linked
-# into Qt targets, so the Qt canvas uses this portable port.  Every case is
-# compared against the frozen table captured from the reference implementation
-# (see --print-frozen).
+# The Qt canvas's selection math is a port of the legacy Win32 frontend's
+# src/selection/Geometry.cpp (since deleted).  Every case is compared against a
+# frozen table captured from that implementation (see --print-frozen).
 add_executable(cnote_selection_math_tests
     tests/SelectionMathTests.cpp
 )
