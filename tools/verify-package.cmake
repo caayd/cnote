@@ -244,6 +244,8 @@ if(_notice_files)
         "microtex/fonts-licences/OFL.txt"
         "tinyxml2/LICENSE.txt"
         "pdfium/LICENSE"
+        "ncnn/LICENSE.txt"
+        "ncnn/licenses/glslang/LICENSE.txt"
         "mingw-w64/DISCLAIMER.PD")
         cnote_check_file("${NOTICE_DIR}/${_notice_file}" "notice file ${_notice_file}")
     endforeach()

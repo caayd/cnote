@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Pdfium.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Ncnn.cmake")
 
 # Library linkage.  Releases, CI and packaging use the default static build.
 # BUILD_SHARED_LIBS=ON (the `dev` preset) builds the project libraries as
@@ -392,6 +393,10 @@ add_library(cnote_services
     src/document/SelectionClipboardCodec.cpp
     src/document/SelectionClipboardQt.cpp
     src/platform/AppResourcePaths.cpp
+    # Handwritten math -> LaTeX (ncnn).
+    src/recognition/BpeDetokenizer.cpp
+    src/recognition/MathInkInput.cpp
+    src/recognition/MathRecognizer.cpp
 )
 target_include_directories(cnote_services PUBLIC src)
 target_compile_features(cnote_services PUBLIC cxx_std_20)
@@ -401,6 +406,8 @@ target_compile_options(cnote_services PRIVATE
     $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
 )
 target_link_libraries(cnote_services PUBLIC cnote_model microtex_qt pdfium Qt6::Core Qt6::Gui)
+# ncnn stays private: no consumer sees its headers or its NOMINMAX define.
+target_link_libraries(cnote_services PRIVATE ncnn)
 
 # Bundled text font: Shantell Sans (SIL OFL 1.1, third_party/shantell-sans),
 # the default family for new text objects.  Registered lazily by
@@ -665,6 +672,10 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mingw-w64/DISCLAIMER.PD"
     DESTINATION "${_cnote_notice_dir}/mingw-w64")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/shantell-sans/OFL.txt"
     DESTINATION "${_cnote_notice_dir}/shantell-sans")
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ncnn/LICENSE.txt"
+    DESTINATION "${_cnote_notice_dir}/ncnn")
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ncnn/licenses/"
+    DESTINATION "${_cnote_notice_dir}/ncnn/licenses")
 
 # The LGPL v3 text is taken from the Qt installation that is being deployed.
 # Qt's binary installers do not always carry it; when it is missing the
@@ -879,6 +890,23 @@ target_compile_options(cnote_scratch_out_tests PRIVATE
 target_link_libraries(cnote_scratch_out_tests PRIVATE cnote_model cnote_services)
 add_test(NAME scratch_out COMMAND cnote_scratch_out_tests)
 set_tests_properties(scratch_out PROPERTIES TIMEOUT 60)
+
+# --- Handwritten math recognition ----------------------------------------------
+# The recognizer's byte-level BPE detokenizer and ink rendering run anywhere.
+# math_recognizer_model needs the converted TexTeller model from the shared
+# model folder ($CNOTE_MODELS/texteller-ncnn, see README "Test") and is skipped
+# without it.  Plain computation, no window.
+add_executable(cnote_math_recognition_tests tests/MathRecognitionTests.cpp)
+target_compile_features(cnote_math_recognition_tests PRIVATE cxx_std_20)
+target_compile_options(cnote_math_recognition_tests PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-Wall -Wextra -Wpedantic>
+)
+target_link_libraries(cnote_math_recognition_tests PRIVATE cnote_model cnote_services Qt6::Gui)
+add_test(NAME math_detokenizer COMMAND cnote_math_recognition_tests detokenizer)
+add_test(NAME math_ink_input COMMAND cnote_math_recognition_tests ink)
+add_test(NAME math_recognizer_model COMMAND cnote_math_recognition_tests model)
+set_tests_properties(math_detokenizer math_ink_input PROPERTIES TIMEOUT 60)
+set_tests_properties(math_recognizer_model PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 
 
 # --- Portable selection math (plan steps 5.2/5.3) ----------------------------
@@ -1196,7 +1224,8 @@ if(WIN32)
         cnote_window_chrome_tests
         cnote_window_chrome_native_tests
         cnote_capture_cli_tests
-        cnote_headless_failures_tests)
+        cnote_headless_failures_tests
+        cnote_math_recognition_tests)
         if(TARGET ${_cnote_test_target})
             cnote_stage_test_runtime(${_cnote_test_target})
         endif()
