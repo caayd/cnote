@@ -36,12 +36,15 @@ std::uint64_t g_textFontRegistrations = 0;
 // CanvasWidget convert the pending popup size with the same factor.
 constexpr float kPointsPerPixel = kPointsPerPageUnit;
 
-// Tab stops are page geometry like the font sizes: a fixed distance in page
-// units, scaled with them.  Qt's default is a fixed 80 device-independent
-// pixels whatever the zoom, so a tab measured a different share of the text
-// at every zoom, and the page-unit layout (bounds, wrapping, PDF export)
-// disagreed with the editor and the canvas.
-constexpr qreal kTabStopPageUnits = 80.0;
+// Tab stops are page geometry proportional to the font size (2 em = 4 en,
+// roughly four average character widths), scaled with displayScale so the
+// editor, canvas, page-unit bounds and PDF export agree at every zoom and font
+// size.
+constexpr double kTabStopEm = 2.0;
+// Explicit stops installed on a paragraph whose tab font size differs from the
+// object's default font size; beyond the last stop Qt falls back to the
+// document's default tabStopDistance.
+constexpr int kBlockTabStopCount = 32;
 
 PageTextStyle DefaultStyleFor(const PageText& text) {
     return {
@@ -231,6 +234,51 @@ PageTextStyle StyleForCharFormat(const QTextCharFormat& format, const PageTextSt
     return style;
 }
 
+double TabStopDistance(float fontSize, float displayScale) {
+    return kTabStopEm * static_cast<double>(std::max(1.0f, fontSize))
+        * static_cast<double>(std::max(0.01f, displayScale));
+}
+
+void SyncTabStopsForRange(QTextDocument& document, const PageText& text,
+    std::uint32_t documentStart, std::uint32_t documentEnd, float displayScale) {
+    const PageTextStyle defaultStyle = DefaultStyleFor(text);
+    const int maxPos = std::max(0, document.characterCount() - 1);
+    const int from = std::min(static_cast<int>(documentStart), maxPos);
+    const int to = std::min(static_cast<int>(documentEnd), maxPos);
+
+    for (QTextBlock block = document.findBlock(from); block.isValid(); block = block.next()) {
+        if (block.position() > to && block.position() > from) {
+            break;
+        }
+        std::optional<float> tabFontSize;
+        for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            if (!fragment.isValid() || fragment.length() == 0) {
+                continue;
+            }
+            if (fragment.text().contains(QLatin1Char('\t'))) {
+                tabFontSize = StyleForCharFormat(fragment.charFormat(), defaultStyle, displayScale).fontSize;
+                break;
+            }
+        }
+
+        QList<QTextOption::Tab> desired;
+        if (tabFontSize.has_value() && std::abs(*tabFontSize - defaultStyle.fontSize) >= 0.05f) {
+            const qreal distance = static_cast<qreal>(TabStopDistance(*tabFontSize, displayScale));
+            desired.reserve(kBlockTabStopCount);
+            for (int step = 1; step <= kBlockTabStopCount; ++step) {
+                desired.append(QTextOption::Tab(distance * step, QTextOption::LeftTab));
+            }
+        }
+        if (block.blockFormat().tabPositions() != desired) {
+            QTextCursor blockCursor(block);
+            QTextBlockFormat format;
+            format.setTabPositions(desired);
+            blockCursor.mergeBlockFormat(format);
+        }
+    }
+}
+
 void ApplyPageTextFormatting(QTextDocument& document, const PageText& text, float displayScale, InlineMathMode mathMode) {
     ApplyPageTextFormatting(document, text, BuildTextOffsetMap(text, mathMode), displayScale);
 }
@@ -240,7 +288,7 @@ void ApplyPageTextFormatting(QTextDocument& document, const PageText& text, cons
     const PageTextStyle defaultStyle = DefaultStyleFor(text);
     document.setDefaultFont(FontForStyle(defaultStyle, displayScale));
     QTextOption option = document.defaultTextOption();
-    option.setTabStopDistance(kTabStopPageUnits * std::max(0.01f, displayScale));
+    option.setTabStopDistance(static_cast<qreal>(TabStopDistance(defaultStyle.fontSize, displayScale)));
     document.setDefaultTextOption(option);
 
     QTextCursor cursor(&document);
@@ -259,6 +307,7 @@ void ApplyPageTextFormatting(QTextDocument& document, const PageText& text, cons
     QTextBlockFormat lines;
     lines.setLineHeight(ScaleLinearLineDistance(FontForStyle(defaultStyle, displayScale)),
         QTextBlockFormat::LineDistanceHeight);
+    lines.setTabPositions({});
     cursor.mergeBlockFormat(lines);
     cursor.setCharFormat(defaultFormat);
 
@@ -272,6 +321,11 @@ void ApplyPageTextFormatting(QTextDocument& document, const PageText& text, cons
         spanCursor.setPosition(static_cast<int>(start));
         spanCursor.setPosition(static_cast<int>(end), QTextCursor::KeepAnchor);
         spanCursor.mergeCharFormat(CharFormatForStyle(span.style, displayScale));
+    }
+
+    if (!text.styleSpans.empty()) {
+        SyncTabStopsForRange(document, text, 0U,
+            static_cast<std::uint32_t>(std::max(0, document.characterCount())), displayScale);
     }
 
     if (map.math.empty()) {

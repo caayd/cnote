@@ -34,6 +34,15 @@ PageTextStyle DefaultStyle(const PageText& text) {
     return { text.fontSize, text.color, text.fontFamily, text.bold, text.italic, text.underline };
 }
 
+void SetDefaultStyle(PageText& text, const PageTextStyle& style) {
+    text.fontSize = style.fontSize;
+    text.color = style.color;
+    text.fontFamily = style.fontFamily;
+    text.bold = style.bold;
+    text.italic = style.italic;
+    text.underline = style.underline;
+}
+
 bool IsBlank(char16_t character) {
     return character == u' ' || character == u'\t' || character == u'\n';
 }
@@ -205,6 +214,21 @@ void InlineMathTextEdit::SetDisplayScale(float displayScale) {
     Rebuild(text, anchor_, cursor_);
 }
 
+void InlineMathTextEdit::ApplyCharFormat(const QTextCharFormat& modifier) {
+    if (content_.empty()) {
+        QTextCharFormat merged = currentCharFormat();
+        merged.merge(modifier);
+        const PageTextStyle nextStyle = text::StyleForCharFormat(merged, DefaultStyle(base_), scale_);
+        if (!PageTextStyleEqual(nextStyle, DefaultStyle(base_))) {
+            SetDefaultStyle(base_, nextStyle);
+            ApplyEmptyDefaultFormat();
+            emit ContentEdited();
+        }
+        return;
+    }
+    mergeCurrentCharFormat(modifier);
+}
+
 PageText InlineMathTextEdit::CapturePageText() const {
     return CurrentText();
 }
@@ -217,9 +241,10 @@ bool InlineMathTextEdit::UndoEdit() {
     undo_.pop_back();
     std::u16string target = content_;
     target.replace(step.start, step.inserted.size(), step.removed);
+    SetDefaultStyle(base_, step.defaultBefore);
     PageText text = base_;
     text.content = std::move(target);
-    text.styleSpans = std::move(step.spansBefore);
+    text.styleSpans = step.spansBefore;
     lastKind_ = ChangeKind::Other;
     Rebuild(text, step.anchorBefore, step.cursorBefore);
     redo_.push_back(std::move(step));
@@ -235,9 +260,10 @@ bool InlineMathTextEdit::RedoEdit() {
     redo_.pop_back();
     std::u16string target = content_;
     target.replace(step.start, step.removed.size(), step.inserted);
+    SetDefaultStyle(base_, step.defaultAfter);
     PageText text = base_;
     text.content = std::move(target);
-    text.styleSpans = std::move(step.spansAfter);
+    text.styleSpans = step.spansAfter;
     lastKind_ = ChangeKind::Other;
     Rebuild(text, step.anchorAfter, step.cursorAfter);
     undo_.push_back(std::move(step));
@@ -454,15 +480,32 @@ void InlineMathTextEdit::ApplyContentChange(const PendingChange& change) {
     const std::uint32_t oldAnchor = anchor_;
     const std::uint32_t oldCursor = cursor_;
     const std::vector<PageTextStyleSpan> spansBefore = spans_;
+    const PageTextStyle defaultBefore = DefaultStyle(base_);
     spans_ = std::move(mergedSpans);
     map_ = std::move(provisional);
     UpdateRenderableForEdit(content_, start, removed, insertedSize);
+    if (content_.empty() && removed > 0U) {
+        // Keep the style of the text just deleted when the editor becomes empty,
+        // so deleting all characters after a font change never snaps back.
+        const PageTextStyle removedStyle = !spansBefore.empty() && spansBefore.front().start == 0U
+            ? spansBefore.front().style
+            : defaultBefore;
+        if (!PageTextStyleEqual(removedStyle, defaultBefore)) {
+            SetDefaultStyle(base_, removedStyle);
+            ApplyEmptyDefaultFormat();
+        }
+    }
     // The caret decides which formula stays source; the document already has
     // the edit, so read it before reconciling.
     SyncCaretFromDocument();
     SyncFormulas();
+    if (!content_.empty()) {
+        SyncTabStops(text::DocumentOffsetForModel(map_, start),
+            text::DocumentOffsetForModel(map_, start + insertedSize));
+    }
     SyncCaretFromDocument();
 
+    const PageTextStyle defaultAfter = DefaultStyle(base_);
     if (coalesce && !undo_.empty()) {
         EditStep& last = undo_.back();
         if (kind == ChangeKind::Insert) {
@@ -474,11 +517,12 @@ void InlineMathTextEdit::ApplyContentChange(const PendingChange& change) {
             last.removed += removedText;
         }
         last.spansAfter = spans_;
+        last.defaultAfter = defaultAfter;
         last.anchorAfter = anchor_;
         last.cursorAfter = cursor_;
     } else {
         undo_.push_back(EditStep { start, std::move(removedText), inserted, spansBefore, spans_,
-            oldAnchor, oldCursor, anchor_, cursor_ });
+            defaultBefore, defaultAfter, oldAnchor, oldCursor, anchor_, cursor_ });
     }
     redo_.clear();
     lastKind_ = kind;
@@ -498,6 +542,7 @@ void InlineMathTextEdit::ApplyStyleChange() {
     // normalised formats a full capture after reconciliation would.
     styleDirty_ = true;
     SyncFormulas();
+    SyncTabStops(0U, static_cast<std::uint32_t>(std::max(0, document()->characterCount())));
     ++fullFormattingCaptures_;
     std::vector<PageTextStyleSpan> captured = text::CapturePageTextFormatting(
         *document(), base_, map_, scale_);
@@ -507,9 +552,12 @@ void InlineMathTextEdit::ApplyStyleChange() {
     }
     const std::uint32_t oldAnchor = anchor_;
     const std::uint32_t oldCursor = cursor_;
+    const PageTextStyle currentDefault = DefaultStyle(base_);
     EditStep step;
     step.spansBefore = spans_;
     step.spansAfter = std::move(captured);
+    step.defaultBefore = currentDefault;
+    step.defaultAfter = currentDefault;
     step.anchorBefore = oldAnchor;
     step.cursorBefore = oldCursor;
     spans_ = step.spansAfter;
@@ -549,6 +597,7 @@ void InlineMathTextEdit::ResyncAll() {
     const std::uint32_t oldAnchor = anchor_;
     const std::uint32_t oldCursor = cursor_;
     const std::vector<PageTextStyleSpan> spansBefore = spans_;
+    const PageTextStyle defaultBefore = DefaultStyle(base_);
 
     content_ = std::move(read.content);
     spans_ = std::move(captured);
@@ -557,12 +606,25 @@ void InlineMathTextEdit::ResyncAll() {
     renderable_ = text::RenderableInlineMath(content_, base_.fontSize);
     engineGeneration_ = latex::EngineGeneration();
     styleDirty_ = true;
+    if (content_.empty() && removed > 0U) {
+        const PageTextStyle removedStyle = !spansBefore.empty() && spansBefore.front().start == 0U
+            ? spansBefore.front().style
+            : defaultBefore;
+        if (!PageTextStyleEqual(removedStyle, defaultBefore)) {
+            SetDefaultStyle(base_, removedStyle);
+            ApplyEmptyDefaultFormat();
+        }
+    }
     SyncCaretFromDocument();
     SyncFormulas();
+    if (!content_.empty()) {
+        SyncTabStops(0U, static_cast<std::uint32_t>(std::max(0, document()->characterCount())));
+    }
     SyncCaretFromDocument();
     if (changed) {
         undo_.push_back(EditStep { static_cast<std::uint32_t>(prefix), std::move(removedText),
-            std::move(insertedText), spansBefore, spans_, oldAnchor, oldCursor, anchor_, cursor_ });
+            std::move(insertedText), spansBefore, spans_, defaultBefore, DefaultStyle(base_),
+            oldAnchor, oldCursor, anchor_, cursor_ });
         redo_.clear();
         emit ContentEdited();
     }
@@ -616,6 +678,25 @@ void InlineMathTextEdit::SyncCaretFromDocument() {
     const QTextCursor caret = textCursor();
     anchor_ = text::ModelOffsetForDocument(map_, static_cast<std::uint32_t>(caret.anchor()));
     cursor_ = text::ModelOffsetForDocument(map_, static_cast<std::uint32_t>(caret.position()));
+}
+
+void InlineMathTextEdit::ApplyEmptyDefaultFormat() {
+    ++internalEdit_;
+    pendingChange_.reset();
+    text::ApplyPageTextFormatting(*document(), base_, scale_);
+    QTextCursor placed(document());
+    placed.setPosition(0);
+    setTextCursor(placed);
+    setCurrentCharFormat(text::CharFormatForStyle(DefaultStyle(base_), scale_));
+    documentLength_ = document()->characterCount();
+    --internalEdit_;
+}
+
+void InlineMathTextEdit::SyncTabStops(std::uint32_t documentStart, std::uint32_t documentEnd) {
+    ++internalEdit_;
+    text::SyncTabStopsForRange(*document(), base_, documentStart, documentEnd, scale_);
+    documentLength_ = document()->characterCount();
+    --internalEdit_;
 }
 
 PageText InlineMathTextEdit::CurrentText() const {

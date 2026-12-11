@@ -69,6 +69,18 @@ void SetScaleLinearPointSize(QTextCharFormat& format, double pointSize);
 // ApplyPageTextFormatting gives every block for the object's base font.
 [[nodiscard]] double ScaleLinearLineDistance(const QFont& font);
 
+// Tab stop distance in layout pixels for a given page-unit font size and
+// display scale: proportional to font size so tabs scale with both text size
+// and view zoom.
+[[nodiscard]] double TabStopDistance(float fontSize, float displayScale = 1.0f);
+
+// Syncs per-block tab stops for blocks overlapping [documentStart, documentEnd]
+// so paragraphs whose tabs use a span font size different from `text.fontSize`
+// get tab stops scaled to that font size, while paragraphs at the default size
+// use the document's default tabStopDistance.
+void SyncTabStopsForRange(QTextDocument& document, const PageText& text,
+    std::uint32_t documentStart, std::uint32_t documentEnd, float displayScale = 1.0f);
+
 // How `$...$` formulas appear in a QTextDocument built from a PageText:
 // as their source characters (the editor, for now) or as one rendered
 // inline-math object each (the committed render).

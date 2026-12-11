@@ -47,6 +47,10 @@ public:
     // Re-formats the current content at a new display scale, keeping the
     // caret, selection and history.
     void SetDisplayScale(float displayScale);
+    // Merges `modifier` into the selection or typing format.  When the editor
+    // is empty this updates the object's default style and block char format
+    // too, so typing and then deleting all characters keeps the new format.
+    void ApplyCharFormat(const QTextCharFormat& modifier);
     // The loaded object with the edited content and style spans.
     [[nodiscard]] PageText CapturePageText() const;
 
@@ -90,6 +94,8 @@ private:
         std::u16string inserted;
         std::vector<PageTextStyleSpan> spansBefore;
         std::vector<PageTextStyleSpan> spansAfter;
+        PageTextStyle defaultBefore {};
+        PageTextStyle defaultAfter {};
         std::uint32_t anchorBefore = 0;
         std::uint32_t cursorBefore = 0;
         std::uint32_t anchorAfter = 0;
@@ -132,6 +138,12 @@ private:
     void RecordStep(std::uint32_t start, std::u16string removed, std::u16string inserted,
         std::uint32_t oldAnchor, std::uint32_t oldCursor, ChangeKind kind);
     void SyncCaretFromDocument();
+    // Re-applies `base_`'s default style to an empty document (default font,
+    // tab stops, block char format and current typing format).
+    void ApplyEmptyDefaultFormat();
+    // Updates per-block tab stops for blocks overlapping [documentStart,
+    // documentEnd] without recording an edit.
+    void SyncTabStops(std::uint32_t documentStart, std::uint32_t documentEnd);
     // Shows the caret now and restarts its blink (after a move or an edit).
     void RestartCaretBlink();
     [[nodiscard]] QRect CaretRect() const;

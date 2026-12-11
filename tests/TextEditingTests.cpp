@@ -252,6 +252,62 @@ void TestLayoutIsToScale() {
     }
 }
 
+void TestTabStopsRelativeToFontSize() {
+    Check(std::abs(cnote::text::TabStopDistance(16.0f, 1.0f) - 32.0) < 0.001,
+        "16px tab stop is 32 page units (2 em)");
+    Check(std::abs(cnote::text::TabStopDistance(24.0f, 1.0f) - 48.0) < 0.001,
+        "24px tab stop is 48 page units (2 em)");
+    Check(std::abs(cnote::text::TabStopDistance(36.0f, 1.0f) - 72.0) < 0.001,
+        "36px tab stop is 72 page units (2 em)");
+    Check(std::abs(cnote::text::TabStopDistance(16.0f, 2.5f) - 80.0) < 0.001,
+        "tab stop scales linearly with display scale");
+
+    auto tabAdvance = [](float fontSize) {
+        cnote::PageText plain {};
+        plain.fontSize = fontSize;
+        plain.content = u"x";
+        cnote::PageText tabbed = plain;
+        tabbed.content = u"\tx";
+        return BoxWidth(tabbed) - BoxWidth(plain);
+    };
+    const float smallAdvance = tabAdvance(12.0f);
+    const float mediumAdvance = tabAdvance(24.0f);
+    const float largeAdvance = tabAdvance(36.0f);
+    Check(std::abs(smallAdvance - 24.0f) < 1.0f,
+        "12px leading tab advances ~24 page units, got " + std::to_string(smallAdvance));
+    Check(std::abs(mediumAdvance - 48.0f) < 1.0f,
+        "24px leading tab advances ~48 page units, got " + std::to_string(mediumAdvance));
+    Check(std::abs(largeAdvance - 72.0f) < 1.0f,
+        "36px leading tab advances ~72 page units, got " + std::to_string(largeAdvance));
+    Check(smallAdvance < mediumAdvance && mediumAdvance < largeAdvance,
+        "tab advance grows strictly with font size");
+
+    // A paragraph whose tab uses a smaller span font size than the object's
+    // base size gets tab stops scaled to that paragraph's font size, and stays
+    // to scale across zooms.
+    cnote::PageText mixed {};
+    mixed.fontSize = 36.0f;
+    mixed.content = u"H\n\tx";
+    mixed.styleSpans.push_back({ 2U, 2U, { 12.0f, mixed.color, mixed.fontFamily, false, false, false } });
+    cnote::PageText smallOnly {};
+    smallOnly.fontSize = 12.0f;
+    smallOnly.content = u"\tx";
+    const float mixedWidth = BoxWidth(mixed);
+    const float smallOnlyWidth = BoxWidth(smallOnly);
+    Check(std::abs(mixedWidth - smallOnlyWidth) < 1.5f,
+        "12px tabbed paragraph inside a 36px object uses 12px tab stops ("
+            + std::to_string(mixedWidth) + " vs " + std::to_string(smallOnlyWidth) + ")");
+    for (const float scale : { 0.75f, 1.5f, 2.25f }) {
+        QTextDocument document;
+        document.setDocumentMargin(0.0);
+        document.setPlainText(QString::fromStdU16String(mixed.content));
+        cnote::text::ApplyPageTextFormatting(document, mixed, scale);
+        const float scaledWidth = static_cast<float>(document.idealWidth()) / scale;
+        Check(std::abs(scaledWidth - mixedWidth) < 1.0f,
+            "mixed-size tabbed paragraph stays to scale at " + std::to_string(scale));
+    }
+}
+
 }  // namespace
 
 // The shell warms the bundled text fonts after its first frame.  The
@@ -603,6 +659,7 @@ int main(int argc, char** argv) {
 
     TestTextBoxFit();
     TestLayoutIsToScale();
+    TestTabStopsRelativeToFontSize();
 
     std::printf(g_failures == 0 ? "ALL TEXT EDITING CHECKS PASSED\n" : "%d TEXT EDITING CHECK(S) FAILED\n", g_failures);
     return g_failures == 0 ? 0 : 1;

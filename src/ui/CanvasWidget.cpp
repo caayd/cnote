@@ -3801,8 +3801,9 @@ void CanvasWidget::ApplyTextEditorColors() {
 void CanvasWidget::ApplyTextEditorWrap(const PageText& text) {
     // Match the canvas renderer's text option (TextLayoutQt BuildDocument):
     // same wrap mode and paragraph alignment so the live preview wraps and
-    // aligns exactly like the committed object.
-    QTextOption option;
+    // aligns exactly like the committed object.  Preserve the existing option
+    // so the font-size-relative tabStopDistance survives wrap/alignment updates.
+    QTextOption option = textEditor_->document()->defaultTextOption();
     option.setWrapMode(text.width > 0.0f
         ? QTextOption::WrapAtWordBoundaryOrAnywhere
         : QTextOption::NoWrap);
@@ -4063,6 +4064,13 @@ PageLatex CanvasWidget::LiveLatexPreview(const PageLatex& object) const {
     return preview;
 }
 
+void CanvasWidget::ApplyTextFormat(const QTextCharFormat& modifier) {
+    if (textEditor_ == nullptr) {
+        return;
+    }
+    textEditor_->ApplyCharFormat(modifier);
+}
+
 void CanvasWidget::ApplyTextFormatToSelection(const PageTextStyle& style) {
     if (textEditor_ == nullptr) {
         return;
@@ -4083,6 +4091,12 @@ PageText CanvasWidget::CaptureEditedText() const {
         const PageText captured = textEditor_->CapturePageText();
         edited.content = captured.content;
         edited.styleSpans = captured.styleSpans;
+        edited.fontSize = captured.fontSize;
+        edited.color = captured.color;
+        edited.fontFamily = captured.fontFamily;
+        edited.bold = captured.bold;
+        edited.italic = captured.italic;
+        edited.underline = captured.underline;
     }
     return edited;
 }

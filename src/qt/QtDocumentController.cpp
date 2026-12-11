@@ -1151,6 +1151,12 @@ void QtDocumentController::FitEditingText(const PageText& edited, float maxAutoW
     PageText next = edit_->text;
     next.content = edited.content;
     next.styleSpans = edited.styleSpans;
+    next.fontSize = edited.fontSize;
+    next.color = edited.color;
+    next.fontFamily = edited.fontFamily;
+    next.bold = edited.bold;
+    next.italic = edited.italic;
+    next.underline = edited.underline;
     edit_->text = text::FitTextBox(edit_->text, std::move(next), maxAutoWidth);
 }
 

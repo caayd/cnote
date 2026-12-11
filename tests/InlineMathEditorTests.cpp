@@ -353,28 +353,113 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- tab stops are page geometry ------------------------------------------
-    // A tab advances the same page distance at every zoom, so the editor's
-    // line is the page-unit layout (bounds, wrapping, PDF export) scaled.
-    // Qt's default tab stop, 80 pixels at any zoom, shrank tabs against the
-    // text when zoomed in.
+    // --- tab stops scale with font size and zoom -----------------------------
+    // A tab advances the same font-relative page distance at every zoom, so
+    // smaller fonts get proportionally smaller tabs and the editor matches the
+    // page-unit layout (bounds, wrapping, PDF export).
     {
-        const cnote::PageText tabbed = MakeText(u"a\tb\tc");
-        const cnote::text::QtTextBounds bounds = cnote::text::MeasurePageTextBoundsQt(tabbed, 600.0f);
-        const double pageWidth = static_cast<double>(bounds.right - bounds.left);
-        for (const float zoom : { 1.0f, 2.1f }) {
-            cnote::ui::InlineMathTextEdit view;
-            view.document()->setDocumentMargin(0.0);
-            QTextOption option;
-            option.setWrapMode(QTextOption::NoWrap);
-            view.document()->setDefaultTextOption(option);
-            view.setLineWrapMode(QTextEdit::NoWrap);
-            view.LoadPageText(tabbed, zoom);
-            const double editorWidth = view.document()->idealWidth() / zoom;
-            Check(std::abs(editorWidth - pageWidth) < 2.0,
-                "tabbed text spans the same page width in the editor at zoom " + std::to_string(zoom) + " (editor "
-                    + std::to_string(editorWidth) + ", page layout " + std::to_string(pageWidth) + ")");
+        double previousWidth = 0.0;
+        for (const float fontSize : { 12.0f, 20.0f, 36.0f }) {
+            cnote::PageText tabbed = MakeText(u"a\tb\tc");
+            tabbed.fontSize = fontSize;
+            const cnote::text::QtTextBounds bounds = cnote::text::MeasurePageTextBoundsQt(tabbed, 600.0f);
+            const double pageWidth = static_cast<double>(bounds.right - bounds.left);
+            if (previousWidth > 0.0) {
+                Check(pageWidth > previousWidth,
+                    "tabbed text width grows with font size (" + std::to_string(pageWidth)
+                        + " > " + std::to_string(previousWidth) + ")");
+            }
+            previousWidth = pageWidth;
+            for (const float zoom : { 1.0f, 2.1f }) {
+                cnote::ui::InlineMathTextEdit view;
+                view.document()->setDocumentMargin(0.0);
+                QTextOption option;
+                option.setWrapMode(QTextOption::NoWrap);
+                view.document()->setDefaultTextOption(option);
+                view.setLineWrapMode(QTextEdit::NoWrap);
+                view.LoadPageText(tabbed, zoom);
+                const double editorWidth = view.document()->idealWidth() / zoom;
+                Check(std::abs(editorWidth - pageWidth) < 2.0,
+                    "tabbed text at size " + std::to_string(fontSize) + " spans the same page width at zoom "
+                        + std::to_string(zoom) + " (editor " + std::to_string(editorWidth)
+                        + ", page layout " + std::to_string(pageWidth) + ")");
+            }
         }
+
+        // Changing a tabbed paragraph's font size mid-edit updates its tab
+        // stops to match the committed layout.
+        cnote::PageText heading = MakeText(u"H\n");
+        heading.fontSize = 36.0f;
+        editor.document()->setDocumentMargin(0.0);
+        editor.setLineWrapMode(QTextEdit::NoWrap);
+        editor.LoadPageText(heading, 1.0f);
+        QTextCharFormat smallFmt;
+        cnote::text::SetScaleLinearPointSize(smallFmt, 12.0 * cnote::text::kPointsPerPageUnit);
+        editor.ApplyCharFormat(smallFmt);
+        Press(editor, Qt::Key_Tab);
+        Type(editor, QStringLiteral("x"));
+        const cnote::PageText captured = editor.CapturePageText();
+        const cnote::text::QtTextBounds committedBounds = cnote::text::MeasurePageTextBoundsQt(captured, 600.0f);
+        const double committedWidth = static_cast<double>(committedBounds.right - committedBounds.left);
+        const double liveWidth = editor.document()->idealWidth();
+        Check(std::abs(liveWidth - committedWidth) < 2.0,
+            "live editor tab stops match committed layout for a smaller span paragraph (live "
+                + std::to_string(liveWidth) + ", committed " + std::to_string(committedWidth) + ")");
+    }
+
+    // --- empty composer retains format changes across type + delete ----------
+    {
+        editor.LoadPageText(MakeText(u""), 1.0f);
+        QTextCharFormat familyMod;
+        familyMod.setFontFamilies({ cnote::text::TextFontFamilyName(cnote::TextFontFamily::Monospace) });
+        editor.ApplyCharFormat(familyMod);
+        QTextCharFormat sizeMod;
+        cnote::text::SetScaleLinearPointSize(sizeMod, 14.0 * cnote::text::kPointsPerPageUnit);
+        editor.ApplyCharFormat(sizeMod);
+        QTextCharFormat boldMod;
+        boldMod.setFontWeight(QFont::Bold);
+        editor.ApplyCharFormat(boldMod);
+
+        // Zooming while still empty must keep the chosen format.
+        editor.SetDisplayScale(1.5f);
+        editor.SetDisplayScale(1.0f);
+
+        Type(editor, QStringLiteral("abc"));
+        for (int i = 0; i < 3; ++i) {
+            Press(editor, Qt::Key_Backspace);
+        }
+        Check(Content(editor).empty(), "editor is empty after deleting typed characters");
+        const cnote::PageTextStyle afterDelete = cnote::text::StyleForCharFormat(
+            editor.currentCharFormat(), cnote::PageTextStyle {}, 1.0f);
+        Check(afterDelete.fontFamily == cnote::TextFontFamily::Monospace
+                && std::abs(afterDelete.fontSize - 14.0f) < 0.05f && afterDelete.bold,
+            "emptying the editor keeps the font, size and bold chosen while empty");
+        Type(editor, QStringLiteral("z"));
+        const cnote::PageText retyped = editor.CapturePageText();
+        Check(retyped.content == u"z" && retyped.fontFamily == cnote::TextFontFamily::Monospace
+                && std::abs(retyped.fontSize - 14.0f) < 0.05f && retyped.bold && retyped.styleSpans.empty(),
+            "text typed after emptying keeps the new default style with no stale fallback");
+
+        // Selecting all and changing font on non-empty text, then deleting all,
+        // keeps the changed font too; Undo restores the deleted text in that font.
+        editor.selectAll();
+        QTextCharFormat serifMod;
+        serifMod.setFontFamilies({ cnote::text::TextFontFamilyName(cnote::TextFontFamily::Serif) });
+        editor.ApplyCharFormat(serifMod);
+        Press(editor, Qt::Key_Backspace);
+        const cnote::PageTextStyle afterSelectDelete = cnote::text::StyleForCharFormat(
+            editor.currentCharFormat(), cnote::PageTextStyle {}, 1.0f);
+        Check(Content(editor).empty() && afterSelectDelete.fontFamily == cnote::TextFontFamily::Serif,
+            "deleting all text after restyling it keeps the new font");
+        Press(editor, Qt::Key_Z, Qt::ControlModifier);
+        const cnote::PageText undone = editor.CapturePageText();
+        Check(undone.content == u"z" && !undone.styleSpans.empty()
+                && undone.styleSpans.front().style.fontFamily == cnote::TextFontFamily::Serif,
+            "undoing the deletion restores the styled text");
+        Press(editor, Qt::Key_Y, Qt::ControlModifier);
+        const cnote::PageText redone = editor.CapturePageText();
+        Check(redone.content.empty() && redone.fontFamily == cnote::TextFontFamily::Serif,
+            "redoing the deletion keeps the empty composer in the new font");
     }
 
     // The caret stays visible whatever is behind it.  On dark pages the

@@ -772,6 +772,83 @@ void FormatCommandsChangeOnlyTheirProperty() {
     QApplication::processEvents();
 }
 
+// While the composer is empty, changing the font/size/style through the
+// toolbar, typing, and deleting all characters must keep the chosen format and
+// font-relative tab stops rather than snapping back to the pre-change font.
+void EmptyComposerFontChangeSurvivesDeleteAndTabsScale() {
+    Harness harness;
+    harness.window->AddTextObject();
+    QApplication::processEvents();
+    QTextEdit* editor = harness.canvas->TextEditor();
+    Check(editor != nullptr, "AddTextObject opens the empty editor");
+    if (editor == nullptr) {
+        return;
+    }
+    editor->setFocus(Qt::OtherFocusReason);
+    const float smallSize = harness.toolbar->Settings().textSizePresets[0];
+
+    // Change font family and size while composer is empty.
+    emit harness.toolbar->TextFontFamilyChanged(cnote::TextFontFamily::Monospace);
+    emit harness.toolbar->TextSizePresetChanged(0U);
+    emit harness.toolbar->TextBoldToggleRequested();
+    QApplication::processEvents();
+
+    // Type, then delete every character (Backspace, then again via Ctrl+A Delete).
+    for (const char character : std::string("hello")) {
+        QTest::keyClick(harness.window->windowHandle(), character);
+    }
+    for (int i = 0; i < 5; ++i) {
+        harness.Press(Qt::Key_Backspace);
+    }
+    QApplication::processEvents();
+    Check(editor->toPlainText().isEmpty(), "editor is empty after deleting typed characters");
+
+    const float scale = harness.canvas->TextEditScale();
+    const cnote::PageTextStyle styleAfterDelete = cnote::text::StyleForCharFormat(
+        editor->currentCharFormat(), cnote::PageTextStyle {}, scale);
+    Check(styleAfterDelete.fontFamily == cnote::TextFontFamily::Monospace
+            && std::abs(styleAfterDelete.fontSize - smallSize) < 0.05f && styleAfterDelete.bold,
+        "emptying the composer keeps the font, size and bold set while empty");
+
+    // Changing alignment mid-edit must keep the font-size-relative tab stop.
+    emit harness.toolbar->TextAlignCycleRequested();
+    QApplication::processEvents();
+    const double expectedTab = cnote::text::TabStopDistance(smallSize, scale);
+    const double actualTab = editor->document()->defaultTextOption().tabStopDistance();
+    Check(std::abs(actualTab - expectedTab) < 0.5,
+        "tab stop distance matches the small font size even after alignment cycle (got "
+            + std::to_string(actualTab) + ", expected " + std::to_string(expectedTab) + ")");
+
+    // Retyping after emptying produces text in the chosen font/size/bold and
+    // commits with that default style.
+    for (const char character : std::string("\tok")) {
+        if (character == '\t') {
+            harness.Press(Qt::Key_Tab);
+        } else {
+            QTest::keyClick(harness.window->windowHandle(), character);
+        }
+    }
+    QApplication::processEvents();
+    const cnote::PageText captured = harness.canvas->CaptureEditedText();
+    Check(captured.content == u"\tok"
+            && captured.fontFamily == cnote::TextFontFamily::Monospace
+            && std::abs(captured.fontSize - smallSize) < 0.05f
+            && captured.bold
+            && captured.styleSpans.empty(),
+        "retyping after emptying commits in the font, size and bold chosen while empty");
+
+    harness.canvas->CommitActiveEdit();
+    QApplication::processEvents();
+
+    // Restore the pending style to the baseline.
+    emit harness.toolbar->TextBoldToggleRequested();
+    emit harness.toolbar->TextAlignCycleRequested();
+    emit harness.toolbar->TextAlignCycleRequested();
+    emit harness.toolbar->TextFontFamilyChanged(cnote::TextFontFamily::ShantellSans);
+    emit harness.toolbar->TextSizePresetChanged(1U);
+    QApplication::processEvents();
+}
+
 // --- 4. every settings-table shortcut fires ----------------------------------
 
 void SettingsTableShortcutsAreBoundAndFire() {
@@ -1620,6 +1697,7 @@ int main(int argc, char** argv) {
     PendingTextFormatSeedsNewObjects();
     AlignmentChangedWhileEditingIsCommitted();
     FormatCommandsChangeOnlyTheirProperty();
+    EmptyComposerFontChangeSurvivesDeleteAndTabsScale();
     EditorKeepsCtrlBWhileEditingText();
     SelectionEnablesCopyAndCutImmediately();
     TextObjectsCopyPasteThroughShortcuts();
