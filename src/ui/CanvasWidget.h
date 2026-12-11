@@ -40,6 +40,7 @@
 class QListView;
 class QPlainTextEdit;
 class QStringListModel;
+class QTextCharFormat;
 class QTextEdit;
 class QTimer;
 
@@ -268,6 +269,9 @@ public:
     [[nodiscard]] float MaxAutoTextWidth(std::size_t pageIndex) const;
     // Aligns the text under edit (the whole object, as the model stores it).
     void SetTextEditAlignment(TextAlignment alignment);
+    // Applies a character-format modifier to the live text editor (updating
+    // the object default and block format when the editor is empty).
+    void ApplyTextFormat(const QTextCharFormat& modifier);
     // Applies a style to the text overlay's current selection.
     void ApplyTextFormatToSelection(const PageTextStyle& style);
 

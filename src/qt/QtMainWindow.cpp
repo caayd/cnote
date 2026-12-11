@@ -922,11 +922,10 @@ void QtMainWindow::CreateChrome() {
 }
 
 void QtMainWindow::ApplyTextFormat(const QTextCharFormat& modifier) {
-    QTextEdit* editor = canvas_->TextEditor();
-    if (editor == nullptr || !controller_.EditingText()) {
+    if (canvas_ == nullptr || canvas_->TextEditor() == nullptr || !controller_.EditingText()) {
         return;
     }
-    editor->mergeCurrentCharFormat(modifier);
+    canvas_->ApplyTextFormat(modifier);
     UpdateChrome();
 }
 
