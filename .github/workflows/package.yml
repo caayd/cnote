@@ -116,6 +116,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PDFIUM_ASSET: pdfium-linux-x64.tgz
+      # ncnn's official static Linux SDK, as in ci.yml.
+      NCNN_ASSET: ncnn-20261020-ubuntu-2404.zip
+      NCNN_TAG: "20261020"
     steps:
       - uses: actions/checkout@v4
 
@@ -156,12 +159,28 @@ jobs:
           tar -xzf "$RUNNER_TEMP/pdfium.tgz" -C "$RUNNER_TEMP/pdfium"
           echo "CNOTE_PDFIUM_ROOT=$RUNNER_TEMP/pdfium" >> "$GITHUB_ENV"
 
+      - name: Fetch and verify ncnn
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/ncnn.zip" \
+            "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/${NCNN_ASSET}"
+          expected=$(awk -v asset="$NCNN_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
+          actual=$(sha256sum "$RUNNER_TEMP/ncnn.zip" | awk '{ print $1 }')
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "ncnn digest mismatch for $NCNN_ASSET" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/ncnn"
+          unzip -q "$RUNNER_TEMP/ncnn.zip" -d "$RUNNER_TEMP/ncnn"
+          echo "CNOTE_NCNN_ROOT=$RUNNER_TEMP/ncnn/${NCNN_ASSET%.zip}" >> "$GITHUB_ENV"
+
       - name: Configure, build and package
         run: |
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
-            -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
+            -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT" \
+            -DCNOTE_NCNN_ROOT="$CNOTE_NCNN_ROOT"
           cmake --build build --target cnote
           cpack --config build/CPackConfig.cmake -B dist
 

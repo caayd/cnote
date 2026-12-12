@@ -80,9 +80,31 @@ document.
 
 - Artifacts shipped beside the executable by the Qt deploy step:
   `libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`.
+- GCC's OpenMP runtime (`libgomp.a`, for ncnn) is linked statically into the
+  executable; no `libgomp-1.dll` ships.
 - License: GCC Runtime Library Exception (GPLv3 + exception) for libgcc /
-  libstdc++, MIT-style for libwinpthread.
+  libstdc++ / libgomp, MIT-style for libwinpthread.
 - Notice status: no runtime license text is staged into the Windows package.
+
+### ncnn 20261020 (`third_party/ncnn`)
+
+- Source: Tencent/ncnn release `20261020`. Windows: built from the release's
+  `ncnn-20261020-full-source.zip` with the Qt kit's MinGW 13.1 (recipe in
+  `third_party/ncnn/README.md`), no Vulkan. Linux: the official
+  `ncnn-20261020-ubuntu-2404.zip` archive, pinned by digest in
+  `.github/dependency-digests.txt`, which is built with Vulkan and includes
+  glslang. `cmake/Ncnn.cmake` requires version 20261020.
+- Licenses in the tree: `third_party/ncnn/LICENSE.txt` (BSD-3-Clause, with the
+  zlib, BSD-2-Clause and BSD-3-Clause notices of the code ncnn bundles) and
+  `third_party/ncnn/licenses/glslang/LICENSE.txt` (glslang: BSD-3-Clause,
+  BSD-2-Clause, MIT, Apache-2.0 and the Khronos notices it lists), taken from
+  the same source archive.
+- Shipped: statically linked into the application (no separate artifact). The
+  Linux build links glslang's code too; the Windows build has none.
+- Notice status: both texts are staged into the packages under
+  `share/licenses/cnote/ncnn/`.
+- The recognizer's model (TexTeller weights, Apache-2.0) is not part of the
+  build or the packages yet.
 
 ### PDFium 148.0.7749.0 (`third_party/pdfium`)
 

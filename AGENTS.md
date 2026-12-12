@@ -90,10 +90,10 @@ follow the layers:
 | Path | What |
 |---|---|
 | `src/Document.*`, `src/document/HistoryReducer.*` | Model (`cnote_model`): document and history. Standard C++ only, no Qt. |
-| `src/document/`, `src/text/`, `src/render/`, `src/latex/`, `src/settings/`, `src/selection/`, `src/ProjectFile.*`, `src/PdfBackend.cpp` | Services (`cnote_services`): codecs, text layout, page rendering, PDF, MicroTeX, settings. Qt Core/Gui, no widgets. |
+| `src/document/`, `src/text/`, `src/render/`, `src/latex/`, `src/settings/`, `src/selection/`, `src/recognition/`, `src/ProjectFile.*`, `src/PdfBackend.cpp` | Services (`cnote_services`): codecs, text layout, page rendering, PDF, MicroTeX, settings, handwritten-math recognition (ncnn). Qt Core/Gui, no widgets. |
 | `src/ui/`, `src/qt/`, `src/shell/`, `src/platform/windows/` | UI (`cnote_ui`): canvas, chrome widgets, dialogs, controller, headless capture driver, Windows touchpad adapter. |
 | `src/main.cpp` | The `cnote` executable. |
 | `tests/` | One executable per area, registered in `CMakeLists.txt`. |
-| `third_party/` | Vendored PDFium SDK, MicroTeX, tinyxml2, fonts, MinGW headers. Don't modify without updating `THIRD-PARTY-NOTICES.md`. |
+| `third_party/` | Vendored PDFium SDK, ncnn (Windows MinGW build), MicroTeX, tinyxml2, fonts, MinGW headers. Don't modify without updating `THIRD-PARTY-NOTICES.md`. |
 
 `README.md` covers the layer rules, build requirements, packaging and test details.

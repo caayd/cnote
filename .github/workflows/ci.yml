@@ -51,8 +51,10 @@ env:
   PDFIUM_TAG: chromium/7749
   # Tests that need no display: xpress_codec is pure C++; session_manager_qt
   # uses QCoreApplication only; interaction_router_qt and
-  # precision_input_router_qt create no Qt application object at all.
-  HEADLESS_TESTS: ^(xpress_codec|session_manager_qt|interaction_router_qt|precision_input_router_qt)$
+  # precision_input_router_qt create no Qt application object at all; the
+  # math_* tests only draw into QImages (math_recognizer_model skips without
+  # the model, which CI does not have).
+  HEADLESS_TESTS: ^(xpress_codec|session_manager_qt|interaction_router_qt|precision_input_router_qt|math_detokenizer|math_ink_input|math_recognizer_model)$
 
 jobs:
   windows-x64:
@@ -186,6 +188,10 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       PDFIUM_ASSET: pdfium-linux-x64.tgz
+      # ncnn's official static Linux SDK (Windows uses the vendored
+      # third_party/ncnn MinGW build).
+      NCNN_ASSET: ncnn-20261020-ubuntu-2404.zip
+      NCNN_TAG: "20261020"
       # See the Windows job: stable object hashes across checkout paths, and a
       # compiler update invalidates the cache.
       CCACHE_BASEDIR: ${{ github.workspace }}
@@ -271,13 +277,44 @@ jobs:
           test -f "$RUNNER_TEMP/pdfium/PDFiumConfig.cmake"
           echo "CNOTE_PDFIUM_ROOT=$RUNNER_TEMP/pdfium" >> "$GITHUB_ENV"
 
+      - name: Cache the ncnn SDK archive
+        id: ncnn-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ncnn.zip
+          key: ncnn-${{ env.NCNN_TAG }}-${{ env.NCNN_ASSET }}-${{ hashFiles('.github/dependency-digests.txt') }}
+
+      - name: Fetch, verify and extract ncnn
+        env:
+          NCNN_CACHE_HIT: ${{ steps.ncnn-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "${NCNN_CACHE_HIT:-false}" != "true" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/ncnn.zip" \
+              "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/${NCNN_ASSET}"
+          fi
+          # Verified on cache hits too, like PDFium.
+          expected=$(awk -v asset="$NCNN_ASSET" '$1 == asset { print $2 }' .github/dependency-digests.txt)
+          actual=$(sha256sum "$RUNNER_TEMP/ncnn.zip" | awk '{ print $1 }')
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "ncnn digest mismatch for $NCNN_ASSET (expected '$expected', got '$actual')" >&2
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/ncnn"
+          mkdir -p "$RUNNER_TEMP/ncnn"
+          unzip -q "$RUNNER_TEMP/ncnn.zip" -d "$RUNNER_TEMP/ncnn"
+          root="$RUNNER_TEMP/ncnn/${NCNN_ASSET%.zip}"
+          test -f "$root/lib/cmake/ncnn/ncnnConfig.cmake"
+          echo "CNOTE_NCNN_ROOT=$root" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
-            -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT"
+            -DCNOTE_PDFIUM_ROOT="$CNOTE_PDFIUM_ROOT" \
+            -DCNOTE_NCNN_ROOT="$CNOTE_NCNN_ROOT"
 
       - name: Build
         run: cmake --build build

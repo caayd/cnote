@@ -142,7 +142,7 @@ color is already dark, saved files and exported PDFs keep their stored colors.
 | Layer | Targets | Contents |
 |---|---|---|
 | Model | `cnote_model` | `Document`, history values and the history reducer. Standard C++20 only: no Qt, no OS headers. |
-| Services | `cnote_services` (`microtex_qt`, `tinyxml2`) | Text layout (`QTextDocument`), page renderer, PDF import/export, settings store and key bindings, selection clipboard codec, chrome geometry, interaction routing, resource lookup, MicroTeX with the Qt backend. Qt Core/Gui (plus PDFium, MicroTeX, tinyxml2) - no Qt Widgets, no native window handles. |
+| Services | `cnote_services` (`microtex_qt`, `tinyxml2`) | Text layout (`QTextDocument`), page renderer, PDF import/export, settings store and key bindings, selection clipboard codec, chrome geometry, interaction routing, resource lookup, MicroTeX with the Qt backend, handwritten-math recognition (ncnn, `src/recognition`). Qt Core/Gui (plus PDFium, ncnn, MicroTeX, tinyxml2) - no Qt Widgets, no native window handles. |
 | UI | `cnote_ui` | Toolbar/sidebar chrome widgets, settings and new-page dialogs, the Windows precision-touchpad adapter, the canvas widget and the per-view controller. Depends on the services and Qt Widgets. |
 | Executable | `cnote` | `QApplication` startup, session/window orchestration, deployment metadata. |
 
@@ -153,6 +153,7 @@ Requirements:
 - CMake 3.25+, Ninja, a C++20 compiler
 - Qt **6.11.2** (Core, Gui, Widgets) for the target platform
 - PDFium **148.0.7749.0** matching the target platform and architecture
+- ncnn **20261020**, a static SDK for the target platform (handwritten-math recognition)
 
 `CNOTE_PDFIUM_ROOT` must point at one complete PDFium SDK root: a directory with
 `PDFiumConfig.cmake`, `VERSION`, `include/` and the matching runtime library
@@ -161,6 +162,14 @@ when the version, binary format, architecture, headers, runtime or compiler do
 not match. On Windows the MinGW kit's import library is used when supplied;
 otherwise `gendef`/`dlltool` generate one under the build directory (never in the
 source tree).
+
+`CNOTE_NCNN_ROOT` must point at an ncnn install tree: `include/ncnn`, the static
+`lib/libncnn.a` and `lib/cmake/ncnn`. It defaults to the vendored Windows MinGW
+build in `third_party/ncnn` (how it was built: `third_party/ncnn/README.md`); on
+Linux use ncnn's official `ncnn-20261020-ubuntu-2404.zip` release archive, as CI
+does. Configure fails when the SDK's version is not 20261020. On MinGW the
+recognizer links GCC's OpenMP runtime statically, so it adds no DLL. The
+recognizer's model is not part of the build: see "Test".
 
 Windows x64, MinGW 13.1 from the Qt kit (verified locally):
 
@@ -179,21 +188,22 @@ Linux x64 with GCC (verified locally under Ubuntu 24.04 / WSL):
 ```bash
 cmake -S . -B build-qt -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH=/opt/Qt/6.11.2/gcc_64 \
-  -DCNOTE_PDFIUM_ROOT="$HOME/pdfium-148.0.7749.0"
+  -DCNOTE_PDFIUM_ROOT="$HOME/pdfium-148.0.7749.0" \
+  -DCNOTE_NCNN_ROOT="$HOME/ncnn-20261020-ubuntu-2404"
 cmake --build build-qt
 ```
 
 macOS uses the same two commands with `-DCMAKE_PREFIX_PATH=<qt>/clang_64`,
-`-DCMAKE_OSX_ARCHITECTURES=arm64` (or `x86_64`) and the matching
-`pdfium-mac-<arch>` SDK. **The macOS build has not been executed** - see the
-release status below.
+`-DCMAKE_OSX_ARCHITECTURES=arm64` (or `x86_64`), the matching
+`pdfium-mac-<arch>` SDK and an ncnn macOS SDK. **The macOS build has not been
+executed** - see the release status below.
 
 ### Presets
 
 `CMakePresets.json` wraps the commands above. Set `CNOTE_QT` to the Qt kit
 (e.g. `C:/Qt/6.11.2/mingw_64`) and, on Windows, `CNOTE_CXX` to the kit's
-compiler (e.g. `C:/Qt/Tools/mingw1310_64/bin/g++.exe`); PDFium defaults to the
-vendored `third_party/pdfium`.
+compiler (e.g. `C:/Qt/Tools/mingw1310_64/bin/g++.exe`); PDFium and ncnn default
+to the vendored `third_party/pdfium` and `third_party/ncnn`.
 
 | Preset | Build dir | What |
 | --- | --- | --- |
@@ -231,17 +241,25 @@ of those instead of relying on timing:
 
 ```bash
 # model/codec tests, no display
-ctest --test-dir build-qt -R '^(xpress_codec|session_manager_qt|interaction_router_qt|eraser_trail|shape_recognition|scratch_out|precision_input_router_qt)$' --output-on-failure
+ctest --test-dir build-qt -R '^(xpress_codec|session_manager_qt|interaction_router_qt|eraser_trail|shape_recognition|scratch_out|precision_input_router_qt|math_detokenizer|math_ink_input|math_recognizer_model)$' --output-on-failure
 # everything else (offscreen, or the native platform where a test requires it)
-ctest --test-dir build-qt -E '^(xpress_codec|session_manager_qt|interaction_router_qt|eraser_trail|shape_recognition|scratch_out|precision_input_router_qt)$' --output-on-failure
+ctest --test-dir build-qt -E '^(xpress_codec|session_manager_qt|interaction_router_qt|eraser_trail|shape_recognition|scratch_out|precision_input_router_qt|math_detokenizer|math_ink_input|math_recognizer_model)$' --output-on-failure
 ```
 
-The headless set is `xpress_codec`, `shape_recognition` and `scratch_out` (pure C++),
+The headless set is `xpress_codec`, `shape_recognition`, `scratch_out` and the
+`math_*` tests (pure C++, or Qt image drawing without an application object),
 `session_manager_qt` (`QCoreApplication` only), `interaction_router_qt`,
 `eraser_trail` and `precision_input_router_qt` (no Qt application object).
 `shape_recognition` fits synthetic hand-drawn strokes over many fixed seeds;
 `scratch_out` tells scribbled scratch-outs from handwriting and shapes the same way.
-On Windows the suite has 40 tests; Linux and macOS have 38 because `precision_touchpad_qt` and
+`math_detokenizer` and `math_ink_input` cover the handwritten-math recognizer's
+token decoding and the image it is shown. `math_recognizer_model` runs the real
+model and is skipped unless `CNOTE_MODELS` names the shared model folder: a
+directory outside every worktree holding `texteller-ncnn/` (the converted
+TexTeller model and its `tokenizer.json`, about 350 MB). Keep one copy per
+machine and point `CNOTE_MODELS` at it; never copy it into a worktree or a
+build directory.
+On Windows the suite has 54 tests; Linux and macOS have 52 because `precision_touchpad_qt` and
 `window_chrome_native_qt` are Windows-only. On Windows, `selection_clipboard_qt`
 (real clipboard bridge), `layout_parity_qt` and `font_fallback_qt` (real font
 metrics) run on the native platform with a `QGuiApplication` and no window;
@@ -340,15 +358,16 @@ application resolves `latex-res` relative to its installed location through
 Windows ZIP contains 13 files under `bin/` (`cnote.exe`, `qt.conf`,
 `Qt6Core/Gui/Widgets/Network/Svg.dll`, `opengl32sw.dll`, `D3Dcompiler_47.dll`,
 `pdfium.dll`, the MinGW runtime DLLs), a 36-file `latex-res` tree, 11 plugin
-files under 7 plugin directories, 33 translation files and 23 license files.
+files under 7 plugin directories, 33 translation files and 25 license files.
 The verified Linux TGZ contains `bin/cnote`, `bin/qt.conf`, the same 36-file
 `latex-res` tree, 33 libraries under `lib/`, 39 plugin files under 13 plugin
-directories, 32 translation files and 23 license files.
+directories, 32 translation files and 25 license files.
 
 Every package stages `share/licenses/cnote/` with `THIRD-PARTY-NOTICES.md`
 and the license texts of the redistributed components: MicroTeX (MIT plus the
 font licenses), tinyxml2 (zlib), PDFium (BSD-3-Clause plus its bundled
-licenses) and the MinGW-w64 public-domain disclaimer. The MicroTeX font
+licenses), ncnn (BSD-3-Clause, plus glslang's license for the Linux build) and
+the MinGW-w64 public-domain disclaimer. The MicroTeX font
 licenses also ride inside `latex-res/fonts/licences/`. The Qt LGPL v3 text is
 taken from the deployed Qt installation when it ships one; the kits used here
 do not, so it must be supplied before publishing (see
